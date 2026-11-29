@@ -62,6 +62,12 @@
 // gender and evil-team doubles in getRandomTrainerFunc(), used on Classic waves 35, 62, 64 and 66), so
 // startClassicRun() also replaces Math.random, for the rest of the test, with a generator seeded from
 // the run's seed. With both, a run can be replayed from its seed and policy.
+//
+// The trainer and secret IDs are seeded too. GameData's constructor draws them from Math.random, and
+// GameManager's constructor builds a new GameData before startClassicRun() can seed Math.random. They
+// decide which Pokémon are shiny (Pokemon.trySetShiny), and shinies give luck, which upgrades rewards, so
+// a run replayed with other IDs can go another way. startClassicRun() draws them from the run's seed,
+// with their own generator so the game's streams are left as they were.
 
 import { BattleScene } from "#app/battle-scene";
 import { getGameMode } from "#app/game-mode";
@@ -253,6 +259,9 @@ export async function startClassicRun(
   game.promptHandler.addToNextPrompt("TitlePhase", UiMode.TITLE, () => {
     const scene = game.scene;
     scene.gameMode = getGameMode(GameModes.CLASSIC);
+    const ids = new Phaser.Math.RandomDataGenerator([`ids:${seed}`]);
+    scene.gameData.trainerId = ids.integerInRange(0, 65535);
+    scene.gameData.secretId = ids.integerInRange(0, 65535);
     scene.setSeed(seed);
     scene.resetSeed();
     const starters = generateStarters(scene, speciesIds);

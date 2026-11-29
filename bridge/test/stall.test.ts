@@ -6,9 +6,13 @@
 // Run with scripts/test_bridge.sh stall.
 
 import { globalScene } from "#app/global-scene";
+import { AbilityId } from "#enums/ability-id";
+import { BattleType } from "#enums/battle-type";
 import { MoveId } from "#enums/move-id";
 import { SpeciesId } from "#enums/species-id";
 import { SwitchType } from "#enums/switch-type";
+import { TrainerType } from "#enums/trainer-type";
+import { TrainerVariant } from "#enums/trainer-variant";
 import { UiMode } from "#enums/ui-mode";
 import { CommandPhase } from "#phases/command-phase";
 import { TurnEndPhase } from "#phases/turn-end-phase";
@@ -352,20 +356,33 @@ describe("stall detection", () => {
     driver.dispose();
   });
 
-  // In a trainer double battle on wave 62, both player Pokémon fainted with an enemy, leaving one Pokémon to
-  // send out. The enemy's switch-in ran first (SwitchSummonPhase is ordered by speed), so the second faint's
-  // party screen came before the first switch-in, and both sent out the same Pokémon. The second swap brought
-  // a fainted Pokémon back (a waveTurnCap truncation). A Pokémon already chosen to switch in is no longer
-  // offered (bridge/decisions.ts).
+  // In a trainer double battle (rhunt100-113244, wave 62), both player Pokémon fainted with an enemy, leaving
+  // one Pokémon to send out. The enemy's switch-in ran first (SwitchSummonPhase is ordered by speed), so the
+  // second faint's party screen came before the first switch-in, and both sent out the same Pokémon. The
+  // second swap brought a fainted Pokémon back (a waveTurnCap truncation). A Pokémon already chosen to switch
+  // in is no longer offered (bridge/decisions.ts). That seed stopped reaching the battle once the trainer IDs
+  // were seeded (bridge/run.ts), so the battle is built here: an Ace Trainer double with a third Pokémon,
+  // whose first Explosion faints itself and both player Pokémon, and Sturdy keeps its ally standing.
   it("doesn't send out the same Pokémon for both faints of a double battle", { timeout: 120_000 }, async () => {
-    const seed = "rhunt100-113244";
     const game = new GameManager(phaserGame);
-    game.override.startingLevel(100);
-    await startClassicRun(game, seed, ...randomTeam(seed));
+    game.override
+      .battleType(BattleType.TRAINER)
+      .randomTrainer({ trainerType: TrainerType.ACE_TRAINER, trainerVariant: TrainerVariant.DOUBLE })
+      .startingWave(41)
+      .startingLevel(5)
+      .moveset(MoveId.SPLASH)
+      .enemyLevel(100)
+      .enemyMoveset(MoveId.EXPLOSION)
+      .enemyAbility(AbilityId.STURDY);
+    await startClassicRun(game, "double-faint", SpeciesId.MAGIKARP, SpeciesId.FEEBAS, SpeciesId.SHUCKLE);
+    expect(game.scene.getEnemyParty()).toHaveLength(3);
     const driver = new Driver(game);
-    const { decision } = await play(driver, randomPolicy(seed));
-    expect(decision.kind).toBe("gameOver");
-    expect(game.scene.currentBattle.waveIndex).toBeGreaterThanOrEqual(62);
+    for (let decision = await driver.next(); decision.kind !== "switch"; decision = await driver.next()) {
+      expect(decision.kind).toBe("command");
+      driver.act(decision.legal[0]);
+    }
+    driver.act({ kind: "switch", partySlot: 2 });
+    expect((await driver.next()).kind).not.toBe("switch");
     driver.dispose();
   });
 });
