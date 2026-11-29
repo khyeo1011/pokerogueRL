@@ -45,7 +45,8 @@ Envs step in lockstep, so a reset in any env holds up all of them. At 16 envs, ~
 × 107 ms plus the slowest env's step is ~40 ms per step, or ~400 steps/s, as measured. Speeding up
 the boot would help more than adding envs. It likely goes through the harness's PhaseInterceptor
 (`runToTitle`, `phaseInterceptor.to("EncounterPhase")`), which polls every 50 ms
-(`2026-10-17-headless-driver.md`).
+(`2026-10-17-headless-driver.md`). It did: `2026-11-28-fast-boot.md` cuts a reset to 6.5 ms, and 16
+envs to 1,072 steps/s.
 
 The training run was slower than this probe (227 fps falling to 193 over 40k steps): fps includes
 the PPO updates, and a bridge slows down as it plays more waves (`2026-10-17-throughput.md`). The same

@@ -86,6 +86,7 @@ import { SelectStarterPhase } from "#phases/select-starter-phase";
 import type { GameManager } from "#test/framework/game-manager";
 import { MockContainer } from "#test/mocks/mocks-container/mock-container";
 import { generateStarters } from "#test/utils/game-manager-utils";
+import type { PhaseString } from "#types/phase-types";
 import Phaser from "phaser";
 import { vi } from "vitest";
 
@@ -245,7 +246,8 @@ export function seedMathRandom(seed: string): void {
 /**
  * Boot a Classic run of the real game with `speciesIds` as starters and its RNG (and Math.random) seeded
  * from `seed`. Stops after wave 1's EncounterPhase ends, like `classicMode.runToSummon()`, so a Driver
- * can take over.
+ * can take over. It runs the boot's phases itself instead of through the harness's PhaseInterceptor,
+ * which polls every 50 ms for a phase to end: that was ~100 of a boot's ~107 ms.
  */
 export async function startClassicRun(
   game: GameManager,
@@ -254,9 +256,11 @@ export async function startClassicRun(
 ): Promise<void> {
   restoreRealGame();
   seedMathRandom(seed);
-  await game.runToTitle();
+  // Skip LoginPhase without starting it, as game.runToTitle() does.
+  expectPhase(game, "LoginPhase");
+  game.scene.phaseManager.shiftPhase();
 
-  game.promptHandler.addToNextPrompt("TitlePhase", UiMode.TITLE, () => {
+  await runPhase(game, "TitlePhase", UiMode.TITLE, () => {
     const scene = game.scene;
     scene.gameMode = getGameMode(GameModes.CLASSIC);
     const ids = new Phaser.Math.RandomDataGenerator([`ids:${seed}`]);
@@ -269,10 +273,54 @@ export async function startClassicRun(
     scene.phaseManager.pushNew("EncounterPhase", false);
     new SelectStarterPhase().initBattle(starters);
   });
-
-  await game.phaseInterceptor.to("EncounterPhase");
+  await runPhase(game, "EncounterPhase");
   // generateStarters() skips the starter-select UI, which is what normally fills player movesets.
   for (const pokemon of game.scene.getPlayerParty()) {
     pokemon.generateAndPopulateMoveset();
+  }
+}
+
+/** Throw unless the current phase is `name`: the boot below assumes the game's phase order. */
+function expectPhase(game: GameManager, name: PhaseString): void {
+  const current = game.scene.phaseManager.getCurrentPhase();
+  if (!current.is(name)) {
+    throw new Error(`startClassicRun expected ${name}, but the current phase is ${current.phaseName}`);
+  }
+}
+
+/**
+ * Start the current phase, which must be `name`, and resolve when it ends. If `mode` is given, call
+ * `onMode` once that UI mode is shown, as the harness's PromptHandler would.
+ */
+async function runPhase(
+  game: GameManager,
+  name: PhaseString,
+  mode?: UiMode,
+  onMode?: () => void,
+): Promise<void> {
+  expectPhase(game, name);
+  const pm = game.scene.phaseManager;
+  const ui = game.scene.ui as unknown as {
+    setModeInternal: (mode: UiMode, ...rest: any[]) => Promise<void>;
+  };
+  const startCurrentPhase = pm["startCurrentPhase"];
+  const setModeInternal = ui.setModeInternal;
+  try {
+    await new Promise<void>((resolve, reject) => {
+      // A phase's end calls this. The PhaseInterceptor's version only marks it idle, for its next poll.
+      pm["startCurrentPhase"] = resolve;
+      ui.setModeInternal = (m, ...rest) => {
+        const done = setModeInternal.call(ui, m, ...rest);
+        if (m === mode) {
+          ui.setModeInternal = setModeInternal;
+          done.then(onMode).catch(reject);
+        }
+        return done;
+      };
+      Promise.resolve(pm.getCurrentPhase().start()).catch(reject);
+    });
+  } finally {
+    pm["startCurrentPhase"] = startCurrentPhase;
+    ui.setModeInternal = setModeInternal;
   }
 }
