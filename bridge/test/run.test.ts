@@ -1,6 +1,7 @@
 // Checks that startClassicRun() (bridge/run.ts) boots the real game: each harness change listed in
 // issue #3 is undone, and the run's RNG comes from its seed. A whole run replays from its seed, also past
-// wave 35 where upstream draws from Math.random (issue #9). Run with scripts/test_bridge.sh.
+// wave 35 where upstream draws from Math.random (issue #9). The boot runs its phases without the
+// harness's 50 ms polling. Run with scripts/test_bridge.sh.
 
 import { activeOverrides, defaultOverrides } from "#app/overrides";
 import { Nature } from "#enums/nature";
@@ -60,6 +61,14 @@ describe("startClassicRun", () => {
     const pokemon = pokemonOf(game);
     expect(pokemon.flatMap(p => p.ivs).some(iv => iv !== 31)).toBe(true);
     expect(pokemon.some(p => p.nature !== Nature.HARDY)).toBe(true);
+  });
+
+  // The interceptor polls every 50 ms for a phase to end, which made a boot take ~107 ms instead of ~5.
+  it("boots without the PhaseInterceptor", async () => {
+    const game = new GameManager(phaserGame);
+    await startClassicRun(game, "boot-test", ...STARTERS);
+    expect(game.phaseInterceptor.phaseLog).toEqual([]);
+    expect(game.scene.currentBattle.waveIndex).toBe(1);
   });
 
   // The harness supports one GameManager per test: it resets its mocks and prompt interval between tests.
