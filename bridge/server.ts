@@ -16,7 +16,7 @@ import type { Session } from "./session";
 
 // Must match OBS_DIM / N_ACTIONS in bridge/encoding.ts (bridge/test/encoding.test.ts checks) and
 // src/pokerogue_rl/env.py (tests/test_constants.py checks).
-const OBS_DIM = 2102;
+const OBS_DIM = 2382;
 const N_ACTIONS = 272;
 
 async function handle(session: Session, msg: { cmd?: unknown; seed?: unknown; action?: unknown }): Promise<object> {

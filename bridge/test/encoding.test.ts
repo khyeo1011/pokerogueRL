@@ -4,8 +4,10 @@
 // actions. Run with scripts/test_bridge.sh encoding.
 
 import { AbilityId } from "#enums/ability-id";
+import { ArenaTagType } from "#enums/arena-tag-type";
 import { MoveId } from "#enums/move-id";
 import { SpeciesId } from "#enums/species-id";
+import { TrainerType } from "#enums/trainer-type";
 import { GameManager } from "#test/framework/game-manager";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -20,15 +22,23 @@ import {
   BIOMES,
   decodeAction,
   encodeObservation,
+  MAX_ARENA_TAGS,
+  MAX_ENEMY_MODIFIERS,
+  MAX_FIELD,
+  MAX_HELD_ITEMS,
   MAX_ME_OPTIONS,
   MAX_ME_SUB_OPTIONS,
   MAX_MOVES,
   MAX_PARTY,
   MAX_RELEARN_MOVES,
   MAX_REWARDS,
+  MAX_RUN_MODIFIERS,
   MAX_SHOP,
   N_ACTIONS,
   OBS_DIM,
+  obsSpec,
+  type Vocab,
+  vocabSizes,
 } from "../encoding";
 import type { Observation } from "../observation";
 import { startClassicRun } from "../run";
@@ -69,6 +79,50 @@ function allActions(): Action[] {
     ...range(MAX_ME_SUB_OPTIONS).map(index => ({ kind: "meSubOption", index }) as const),
   ];
 }
+
+/** One of each stage kind, with lists at their caps or over. */
+const STAGES: Observation["stage"][] = [
+  { kind: "command", fieldIndex: 0 },
+  { kind: "target", fieldIndex: 1, moveId: MoveId.TACKLE },
+  { kind: "switch", fieldIndex: 0 },
+  { kind: "checkSwitch", fieldIndex: 0 },
+  {
+    kind: "reward",
+    options: range(MAX_REWARDS + 2).map(() => ({ id: "POTION", args: [], tier: 0, cost: 0, upgradeCount: 0 })),
+    shop: range(MAX_SHOP + 1).map(() => ({
+      id: "TM_COMMON",
+      args: [MoveId.TACKLE],
+      tier: 0,
+      cost: 500,
+      upgradeCount: 0,
+    })),
+    rerollCost: 250,
+  },
+  { kind: "itemTarget", item: { id: "TM_COMMON", args: [MoveId.TACKLE] } },
+  { kind: "learnMove", partySlot: 0, moveId: MoveId.TACKLE },
+  { kind: "evolution", partySlot: 0, speciesId: SpeciesId.CHARMELEON },
+  { kind: "revive" },
+  { kind: "biome", choices: [BIOMES[1], BIOMES[2]] },
+  {
+    kind: "mysteryEncounter",
+    encounterType: 0,
+    tier: 0,
+    followUp: false,
+    intro: ["hi"],
+    title: "t",
+    description: "d",
+    query: "q",
+    options: range(MAX_ME_OPTIONS + 1).map(i => ({
+      label: `${i}`,
+      tooltip: "",
+      disabled: i === 0,
+      special: false,
+    })),
+  },
+  { kind: "mePokemon", encounterType: 0, option: 1 },
+  { kind: "meSubOption", encounterType: 0, option: 1, labels: range(MAX_ME_SUB_OPTIONS + 3).map(String) },
+  { kind: "catch", pokemon: user({ fieldIndex: -1 }) },
+];
 
 describe("action space", () => {
   it("gives every action within the caps its own index, filling [0, N_ACTIONS)", () => {
@@ -143,48 +197,89 @@ describe("observation vector", () => {
   });
 
   it("encodes every stage kind to OBS_DIM", () => {
-    const stages: Observation["stage"][] = [
-      { kind: "command", fieldIndex: 0 },
-      { kind: "target", fieldIndex: 1, moveId: MoveId.TACKLE },
-      { kind: "switch", fieldIndex: 0 },
-      { kind: "checkSwitch", fieldIndex: 0 },
-      {
-        kind: "reward",
-        options: range(MAX_REWARDS + 2).map(() => ({ id: "POTION", args: [], tier: 0, cost: 0, upgradeCount: 0 })),
-        shop: [{ id: "REVIVE", args: [], tier: 0, cost: 500, upgradeCount: 0 }],
-        rerollCost: 250,
-      },
-      { kind: "itemTarget", item: { id: "TM_COMMON", args: [MoveId.TACKLE] } },
-      { kind: "learnMove", partySlot: 0, moveId: MoveId.TACKLE },
-      { kind: "evolution", partySlot: 0, speciesId: SpeciesId.CHARMELEON },
-      { kind: "revive" },
-      { kind: "biome", choices: [BIOMES[1], BIOMES[2]] },
-      {
-        kind: "mysteryEncounter",
-        encounterType: 0,
-        tier: 0,
-        followUp: false,
-        intro: ["hi"],
-        title: "t",
-        description: "d",
-        query: "q",
-        options: range(MAX_ME_OPTIONS + 1).map(i => ({
-          label: `${i}`,
-          tooltip: "",
-          disabled: i === 0,
-          special: false,
-        })),
-      },
-      { kind: "mePokemon", encounterType: 0, option: 1 },
-      { kind: "meSubOption", encounterType: 0, option: 1, labels: range(MAX_ME_SUB_OPTIONS + 3).map(String) },
-      { kind: "catch", pokemon: user({ fieldIndex: -1 }) },
-    ];
-    const vectors = stages.map(stage => encodeObservation({ ...full(), stage }));
+    const vectors = STAGES.map(stage => encodeObservation({ ...full(), stage }));
     for (const v of vectors) {
       expect(v).toHaveLength(OBS_DIM);
       expect(v.every(Number.isFinite)).toBe(true);
     }
-    expect(new Set(vectors.map(v => v.join())).size).toBe(stages.length);
+    expect(new Set(vectors.map(v => v.join())).size).toBe(STAGES.length);
+  });
+});
+
+/** An observation with every list at its cap, so that it writes every ID slot. */
+function packed(stage: Observation["stage"]): Observation {
+  const items = (n: number) =>
+    range(n).map(() => ({ id: "TM_COMMON", args: [MoveId.TACKLE], count: 1, battlesLeft: null }));
+  const moves = range(MAX_MOVES).map(() => ({ moveId: MoveId.TACKLE, pp: 30, maxPp: 35 }));
+  const enemy = (fieldIndex: number) =>
+    snorlax({
+      fieldIndex,
+      items: items(MAX_HELD_ITEMS),
+      revealedMoves: moves.map(m => ({ moveId: m.moveId, ppUsed: 1 })),
+    });
+  const base = obs({
+    arenaTags: range(MAX_ARENA_TAGS).map(() => ({
+      type: ArenaTagType.SPIKES,
+      side: 0,
+      turnsLeft: 0,
+      maxTurns: 0,
+      layers: 1,
+    })),
+    trainer: {
+      trainerType: TrainerType.YOUNGSTER,
+      variant: 0,
+      party: range(MAX_PARTY).map(() => ({ seenSpeciesId: SpeciesId.RATTATA, fainted: false, statused: false })),
+    },
+    enemyModifiers: items(MAX_ENEMY_MODIFIERS),
+    enemies: range(MAX_FIELD).map(enemy),
+    double: true,
+  });
+  const pokemon = () => user({ moves, items: items(MAX_HELD_ITEMS) });
+  return {
+    ...base,
+    stage: stage.kind === "catch" ? { ...stage, pokemon: pokemon() } : stage,
+    run: { ...base.run, modifiers: items(MAX_RUN_MODIFIERS) },
+    party: range(MAX_PARTY).map(pokemon),
+  };
+}
+
+/** The ID slots, from one packed observation of each stage kind. */
+const fixtureSpec = () => obsSpec(STAGES.map(packed));
+
+describe("ID slots", () => {
+  it("each have one vocabulary, and every vocabulary has slots", () => {
+    // obsSpec() throws if stages disagree: with one shared stage block, the reward's item and the catch's
+    // species were both at its first index.
+    const spec = fixtureSpec();
+    const all = Object.values(spec.vocabs).flatMap(v => v.slots);
+    expect(new Set(all).size).toBe(all.length);
+    expect(all.every(i => i >= 0 && i < OBS_DIM)).toBe(true);
+    for (const [vocab, { slots }] of Object.entries(spec.vocabs)) {
+      expect(slots.length, vocab).toBeGreaterThan(0);
+    }
+  });
+
+  it("are all written by the packed observations: catch adds as many as a party Pokémon", () => {
+    const count = (o: Observation) => {
+      const ids = new Map<number, Vocab>();
+      encodeObservation(o, ids);
+      return ids.size;
+    };
+    const revive = packed({ kind: "revive" });
+    const perPokemon = (count(revive) - count({ ...revive, party: [] })) / MAX_PARTY;
+    expect(count(packed(STAGES.find(s => s.kind === "catch")!)) - count(revive)).toBe(perPokemon);
+  });
+
+  it("throw on an ID past its vocabulary", () => {
+    const party = [user({ speciesId: vocabSizes().species - 1 })];
+    expect(() => encodeObservation({ ...obs(), party })).toThrow(/out of range for species/);
+  });
+
+  it("match src/pokerogue_rl/obs_spec.json (scripts/test_bridge.sh encoding -u rewrites it)", async () => {
+    const spec = fixtureSpec();
+    const vocabs = Object.entries(spec.vocabs).map(([name, v]) => `    "${name}": ${JSON.stringify(v)}`);
+    const json = `{\n  "obs_dim": ${spec.obs_dim},\n  "vocabs": {\n${vocabs.join(",\n")}\n  }\n}\n`;
+    await expect(json).toMatchFileSnapshot("../../src/pokerogue_rl/obs_spec.json");
   });
 });
 
@@ -208,14 +303,21 @@ describe("real runs", () => {
     const driver = new Driver(game);
     let state = [...seed].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7);
     const trace: string[] = [];
+    const slotVocab = new Map(
+      Object.entries(fixtureSpec().vocabs).flatMap(([vocab, v]) => v.slots.map(i => [i, vocab] as const)),
+    );
     for (let n = 0; n < 1500; n++) {
       const decision = await driver.next();
       if (decision.kind === "gameOver" || decision.kind === "truncated") {
         break;
       }
-      const vector = encodeObservation(driver.observe());
+      const ids = new Map<number, Vocab>();
+      const vector = encodeObservation(driver.observe(), ids);
       expect(vector).toHaveLength(OBS_DIM);
       expect(vector.every(Number.isFinite)).toBe(true);
+      for (const [index, vocab] of ids) {
+        expect(slotVocab.get(index), `index ${index}`).toBe(vocab);
+      }
       trace.push(vector.join());
 
       const mask = actionMask(decision.legal);

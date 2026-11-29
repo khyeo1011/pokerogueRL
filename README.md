@@ -10,7 +10,7 @@ train.py ── SubprocVecEnv ──┬── PokeRogueEnv ──TCP:7700── 
                             └── ...
 ```
 
-> **Status:** the bridge serves the real game (`bridge/server.ts`, `bridge/session.ts`): the agent answers battle decisions (moves, targets, switches) and the greedy baseline answers the rest. Each episode is a run with a new random team. The reward is +1 per wave cleared plus HP shaping that cancels out over a run (`bridge/reward.ts`), so an episode's return is the waves it cleared. `train.py` trains MaskablePPO with the default MLP policy; embeddings, checkpoints and logs are next (#17, #19, #21).
+> **Status:** the bridge serves the real game (`bridge/server.ts`, `bridge/session.ts`): the agent answers battle decisions (moves, targets, switches) and the greedy baseline answers the rest. Each episode is a run with a new random team. The reward is +1 per wave cleared plus HP shaping that cancels out over a run (`bridge/reward.ts`), so an episode's return is the waves it cleared. `train.py` trains MaskablePPO: the observation's ID slots (species, moves, items...) go through learned embeddings, then 2×256 policy and value MLPs (`src/pokerogue_rl/network.py`). Recovering from a bridge crash is next (#20).
 
 ## Requirements
 
@@ -43,7 +43,33 @@ In another terminal, train with the same N:
 scripts/train.sh 8 --timesteps 1000000
 ```
 
-Runs are saved to `runs/<timestamp>/model.zip`. Set `BASE_PORT` (in both terminals) to use a different port range. `scripts/train.sh N --help` lists all training flags.
+Set `BASE_PORT` (in both terminals) to use a different port range. `scripts/train.sh N --help` lists all training flags:
+
+| Flag | Default | What |
+|---|---|---|
+| `--timesteps` | 100,000 | Agent steps to train (added to the model's count with `--resume`) |
+| `--seed` | 0 | Seeds the model and the runs: env i plays `train-(seed+i)`, `train-(seed+i+N)`, ... |
+| `--n-steps` | 1024 | Steps per env per PPO update |
+| `--batch-size` | 512 | PPO minibatch size |
+| `--lr` | 3e-4 | Learning rate |
+| `--gamma` | 0.999 | Discount: runs are long and the reward is +1 per wave |
+| `--ent-coef` | 0.01 | Entropy bonus |
+| `--checkpoint-every` | 100,000 | Agent steps between checkpoints |
+| `--resume` | | A `model.zip` or checkpoint to continue from |
+
+Each run writes to `runs/<timestamp>/`:
+
+| File | What |
+|---|---|
+| `args.json` | The flags and the hyperparameters used |
+| `model.zip` | The final model |
+| `checkpoints/model_<steps>_steps.zip` | Checkpoints |
+| `episodes.csv` | One row per finished episode: timestep, env, seed, waves_cleared, outcome, reason |
+| `tb_1/` | TensorBoard logs (`uv run tensorboard --logdir runs`): PPO stats, `rollout/ep_rew_mean` (= waves cleared), `waves/mean_100`, `waves/best` |
+
+`--resume` starts a new run dir and keeps the model's timestep count, so TensorBoard shows both runs on one axis. Hyperparameters not given on the command line come from the model. Pass a new `--seed` to play runs the first one hasn't.
+
+The observation's ID slots and vocabulary sizes are in `src/pokerogue_rl/obs_spec.json`, which `bridge/test/encoding.test.ts` writes from `bridge/encoding.ts`. That test fails when the file is stale; `scripts/test_bridge.sh encoding -u` rewrites it.
 
 ## Batch runs
 
@@ -84,6 +110,7 @@ process slows down as it plays more waves (half speed after ~5,000), so restart 
 | `bridge/serve/` | The server's vitest entry point (`scripts/start_server.sh`) |
 | `src/pokerogue_rl/env.py` | Gymnasium env (client for one bridge) |
 | `src/pokerogue_rl/train.py` | Training entry point (`pokerogue-train`) |
+| `src/pokerogue_rl/network.py` | Features extractor: embeds the ID slots listed in `obs_spec.json` |
 | `src/pokerogue_rl/games.py` | Launches batch runs in parallel and summarizes them |
 | `scripts/` | `setup.sh`, `start_server.sh`, `train.sh`, `test_bridge.sh`, `run_games.sh`, `replay_runs.sh` |
 | `notes/` | Findings and investigation write-ups |

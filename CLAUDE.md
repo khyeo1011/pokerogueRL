@@ -18,6 +18,7 @@ RL agents for PokéRogue. Setup and usage are in README.md.
 - Python deps: `uv add <pkg>`. Run with `uv run ...`. Never use pip.
 - Node deps for the bridge come from `pokerogue/` (`corepack pnpm`, run from inside `pokerogue/`).
 - `OBS_DIM` (and the action count) are defined in both `bridge/server.ts` and `src/pokerogue_rl/env.py`. Change both together.
+- After changing the observation encoding (`bridge/encoding.ts`), regenerate `src/pokerogue_rl/obs_spec.json` (the ID slots Python embeds) with `scripts/test_bridge.sh encoding -u`.
 
 ## Git
 

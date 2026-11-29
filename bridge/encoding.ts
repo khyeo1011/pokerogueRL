@@ -7,7 +7,9 @@
 //
 // Conventions:
 // - ID slots hold `id + 1`, and 0 for none or unknown (a padded slot, an unrevealed move). The network
-//   embeds them by vocabulary (#17). Item keys are numbered by their sorted order in `modifierTypes`.
+//   embeds them by vocabulary (#17): each slot names its vocabulary (vocabSizes()), and obsSpec() lists the slots
+//   of each, which bridge/test/encoding.test.ts writes to src/pokerogue_rl/obs_spec.json for Python.
+//   Item keys are numbered by their sorted order in `modifierTypes`.
 // - Values that may be unknown (enemy moves and ability) get a flag saying whether they are known, next to
 //   a neutral value, so "unknown" never looks like a real value.
 // - Other numbers are scaled to roughly [0, 1].
@@ -16,11 +18,19 @@
 // handed to the network later (#22-#26) use slots that are already there. The mask allows exactly the
 // legal actions; a legal action past a cap (e.g. a 9th reward option) has no slot and is left out.
 
+import { speciesDataRegistry } from "#app/global-species-data-registry";
 import { modifierTypes } from "#data/data-lists";
+import { AbilityId } from "#enums/ability-id";
 import { ArenaTagType } from "#enums/arena-tag-type";
 import { BiomeId } from "#enums/biome-id";
+import { MoveId } from "#enums/move-id";
 import { MysteryEncounterTier } from "#enums/mystery-encounter-tier";
+import { MysteryEncounterType } from "#enums/mystery-encounter-type";
+import { Nature } from "#enums/nature";
 import { PokeballType } from "#enums/pokeball";
+import { PokemonType } from "#enums/pokemon-type";
+import { SpeciesId } from "#enums/species-id";
+import { TrainerType } from "#enums/trainer-type";
 import type { Action } from "./decisions";
 import {
   type BattleObs,
@@ -267,11 +277,74 @@ export function decodeAction(index: number, legal: readonly Action[]): Action {
 }
 
 // #endregion
+// #region vocabularies
+
+const ARENA_TAG_TYPES: readonly string[] = Object.values(ArenaTagType);
+
+function maxValue(e: object): number {
+  return Math.max(...Object.values(e).filter(v => typeof v === "number"));
+}
+
+/** Item keys in a fixed order, for item ID slots. `modifierTypes` is filled when the game starts. */
+let itemKeys: Map<string, number> | null = null;
+
+function itemIndex(key: string): number {
+  itemKeys ??= new Map(
+    Object.keys(modifierTypes)
+      .sort()
+      .map((k, i) => [k, i]),
+  );
+  const index = itemKeys.get(key);
+  if (index === undefined) {
+    throw new Error(`Unknown item key ${key}`);
+  }
+  return index;
+}
+
+/** The size of each vocabulary: its largest ID + 2, as slots hold `id + 1` and 0 for none. */
+function computeVocabSizes() {
+  return {
+    species: maxValue(SpeciesId) + 2,
+    /** Form indices of species and fused species. */
+    form: Math.max(...speciesDataRegistry.getAllSpecies().map(s => s.forms.length)) + 1,
+    /** PokemonType.UNKNOWN (-1) is written as 0, like none. */
+    type: maxValue(PokemonType) + 2,
+    nature: maxValue(Nature) + 2,
+    ability: maxValue(AbilityId) + 2,
+    move: maxValue(MoveId) + 2,
+    item: Object.keys(modifierTypes).length + 1,
+    /** An item's first numeric argument: a TM's move, a berry, stat, type, evolution item... TMs' are the largest. */
+    itemArg: maxValue(MoveId) + 2,
+    biome: maxValue(BiomeId) + 2,
+    arenaTag: ARENA_TAG_TYPES.length + 1,
+    trainerType: maxValue(TrainerType) + 2,
+    meType: maxValue(MysteryEncounterType) + 2,
+  };
+}
+
+export type Vocab = keyof ReturnType<typeof computeVocabSizes>;
+
+let cachedSizes: Record<Vocab, number> | null = null;
+
+/** Vocabulary sizes. Item keys and species forms are filled when the game starts, so this is computed on first use. */
+export function vocabSizes(): Record<Vocab, number> {
+  cachedSizes ??= computeVocabSizes();
+  return cachedSizes;
+}
+
+// #endregion
 // #region observation
 
 /** Appends values to the observation vector. */
 export class Writer {
   readonly values: number[] = [];
+
+  /** If given, gets the vocabulary of every ID slot written, by index. */
+  private readonly ids: Map<number, Vocab> | undefined;
+
+  constructor(ids?: Map<number, Vocab>) {
+    this.ids = ids;
+  }
 
   num(x: number): void {
     this.values.push(x);
@@ -281,9 +354,14 @@ export class Writer {
     this.values.push(b ? 1 : 0);
   }
 
-  /** An ID slot: `id + 1`, or 0 for none or unknown. */
-  id(id: number | null): void {
-    this.values.push(id == null ? 0 : id + 1);
+  /** An ID slot of `vocab`: `id + 1`, or 0 for none or unknown (null or -1). Throws if `id` is out of range. */
+  id(vocab: Vocab, id: number | null): void {
+    const value = id == null ? 0 : id + 1;
+    if (!(value >= 0 && value < vocabSizes()[vocab])) {
+      throw new Error(`ID ${id} is out of range for ${vocab} (size ${vocabSizes()[vocab]})`);
+    }
+    this.ids?.set(this.values.length, vocab);
+    this.values.push(value);
   }
 
   /** `size` values, 1 at `index` (all 0 if `index` is null or out of range). */
@@ -327,28 +405,18 @@ export class Writer {
   }
 }
 
-/** Item keys in a fixed order, for item ID slots. `modifierTypes` is filled when the game starts. */
-let itemKeys: Map<string, number> | null = null;
-
-function itemIndex(key: string): number {
-  itemKeys ??= new Map(
-    Object.keys(modifierTypes)
-      .sort()
-      .map((k, i) => [k, i]),
-  );
-  const index = itemKeys.get(key);
-  if (index === undefined) {
-    throw new Error(`Unknown item key ${key}`);
-  }
-  return index;
-}
-
 /** Item ID, its first numeric argument (berry, stat, type, TM move...), stack count, battles left. */
 const ITEM_WIDTH = 5;
 
+/** An item's first numeric argument, as an ID. Shuckle Juice's is a stat change that can be negative: left out. */
+function itemArg(args: readonly (number | string)[]): number | null {
+  const arg = args[0];
+  return typeof arg === "number" && arg >= 0 ? arg : null;
+}
+
 function encodeItem(w: Writer, item: Pick<ItemObs, "id" | "args"> & Partial<ItemObs>): void {
-  w.id(itemIndex(item.id));
-  w.id(typeof item.args[0] === "number" ? item.args[0] : null);
+  w.id("item", itemIndex(item.id));
+  w.id("itemArg", itemArg(item.args));
   w.num((item.count ?? 0) / 10);
   w.flag(item.battlesLeft != null);
   w.num((item.battlesLeft ?? 0) / 10);
@@ -358,7 +426,7 @@ const RUN_WIDTH = 3 + BALLS.length + MAX_RUN_MODIFIERS * ITEM_WIDTH;
 
 function encodeRun(w: Writer, run: RunObs): void {
   w.num(run.wave / 200);
-  w.id(run.biomeId);
+  w.id("biome", run.biomeId);
   w.num(Math.log10(1 + run.money) / 6);
   for (const ball of BALLS) {
     w.num((run.pokeballs[ball] ?? 0) / 10);
@@ -373,7 +441,6 @@ function encodeFieldEffect(w: Writer, effect: FieldEffectObs | null, types: numb
   w.flag(effect != null && effect.turnsLeft === 0);
 }
 
-const ARENA_TAG_TYPES: readonly string[] = Object.values(ArenaTagType);
 /** Tag type, side (both, player, enemy), turns left, lasts indefinitely, hazard layers. */
 const ARENA_TAG_WIDTH = 1 + 3 + 3;
 /** Present, sent out, species once sent out, fainted, statused. */
@@ -387,7 +454,7 @@ function encodeBattle(w: Writer, battle: BattleObs): void {
   encodeFieldEffect(w, battle.weather, 10);
   encodeFieldEffect(w, battle.terrain, 5);
   w.slots(battle.arenaTags, MAX_ARENA_TAGS, ARENA_TAG_WIDTH, tag => {
-    w.id(ARENA_TAG_TYPES.indexOf(tag.type));
+    w.id("arenaTag", ARENA_TAG_TYPES.indexOf(tag.type));
     w.oneHot(tag.side, 3);
     w.num(tag.turnsLeft / 8);
     w.flag(tag.turnsLeft === 0);
@@ -395,12 +462,12 @@ function encodeBattle(w: Writer, battle: BattleObs): void {
   });
   const trainer = battle.trainer;
   w.flag(trainer !== null);
-  w.id(trainer?.trainerType ?? null);
+  w.id("trainerType", trainer?.trainerType ?? null);
   w.oneHot(trainer?.variant ?? null, 3);
   w.slots(trainer?.party ?? [], MAX_PARTY, TRAY_BALL_WIDTH, ball => {
     w.flag(true);
     w.flag(ball.seenSpeciesId !== null);
-    w.id(ball.seenSpeciesId);
+    w.id("species", ball.seenSpeciesId);
     w.flag(ball.fainted);
     w.flag(ball.statused);
   });
@@ -417,10 +484,10 @@ const BATTLER_TAGS: readonly string[] = [...VISIBLE_BATTLER_TAGS];
 const SPECIES_WIDTH = 4;
 
 function encodeSpecies(w: Writer, p: OwnPokemonObs | EnemyPokemonObs): void {
-  w.id(p.speciesId);
-  w.id(p.formIndex);
-  w.id(p.fusionSpeciesId);
-  w.id(p.fusionFormIndex);
+  w.id("species", p.speciesId);
+  w.id("form", p.formIndex);
+  w.id("species", p.fusionSpeciesId);
+  w.id("form", p.fusionFormIndex);
 }
 
 /** Up to three types (Forest's Curse and Trick-or-Treat add a third). */
@@ -428,7 +495,7 @@ const TYPES_WIDTH = 3;
 
 function encodeTypes(w: Writer, types: readonly number[]): void {
   for (let i = 0; i < TYPES_WIDTH; i++) {
-    w.id(types[i] ?? null);
+    w.id("type", types[i] ?? null);
   }
 }
 
@@ -480,12 +547,12 @@ function encodeOwnPokemon(w: Writer, p: OwnPokemonObs): void {
   w.num(Math.log10(1 + p.expToNext) / 6);
   w.oneHot(p.gender + 1, GENDER_WIDTH);
   w.flag(p.shiny);
-  w.id(p.nature);
-  w.id(p.abilityId);
+  w.id("nature", p.nature);
+  w.id("ability", p.abilityId);
   // Not unlocked, not unknown: our own passive is always known.
   w.flag(p.passiveAbilityId !== null);
-  w.id(p.passiveAbilityId);
-  w.id(p.teraType);
+  w.id("ability", p.passiveAbilityId);
+  w.id("type", p.teraType);
   w.flag(p.terastallized);
   encodeTypes(w, p.types);
   w.num(p.stats[0] > 0 ? p.hp / p.stats[0] : 0);
@@ -501,7 +568,7 @@ function encodeOwnPokemon(w: Writer, p: OwnPokemonObs): void {
   w.num(p.luck / 14);
   w.oneHot(p.fieldIndex + 1, 3);
   w.slots(p.moves, MAX_MOVES, OWN_MOVE_WIDTH, m => {
-    w.id(m.moveId);
+    w.id("move", m.moveId);
     w.num(m.maxPp > 0 ? m.pp / m.maxPp : 0);
     w.num(m.maxPp / 64);
   });
@@ -535,7 +602,7 @@ function encodeEnemy(w: Writer, e: EnemyPokemonObs): void {
   w.flag(e.shiny);
   encodeTypes(w, e.types);
   w.flag(e.terastallized);
-  w.id(e.teraType);
+  w.id("type", e.teraType);
   w.num(e.hp);
   w.num(e.bossSegments / 5);
   w.num(e.bossSegmentIndex / 5);
@@ -543,14 +610,14 @@ function encodeEnemy(w: Writer, e: EnemyPokemonObs): void {
   w.slots(e.items, MAX_HELD_ITEMS, ITEM_WIDTH, item => encodeItem(w, item));
   w.slots(e.revealedMoves, MAX_MOVES, ENEMY_MOVE_WIDTH, m => {
     w.flag(true);
-    w.id(m.moveId);
+    w.id("move", m.moveId);
     w.num(m.ppUsed / 32);
   });
   // Known flag first: an unrevealed ability is (0, 0), AbilityId.NONE revealed would be (1, 1).
   w.flag(e.revealedAbilityId !== null);
-  w.id(e.revealedAbilityId);
+  w.id("ability", e.revealedAbilityId);
   w.flag(e.revealedPassiveId !== null);
-  w.id(e.revealedPassiveId);
+  w.id("ability", e.revealedPassiveId);
   encodeField(w, e.field);
 }
 
@@ -579,30 +646,66 @@ const REWARD_WIDTH = 2 + MODIFIER_TIERS + 2;
 /** Present, greyed out, highlighted. Labels and tooltips are text: the encounter type and index stand in. */
 const ME_OPTION_WIDTH = 3;
 
-const STAGE_WIDTHS = {
+/**
+ * One block per stage layout, side by side: a stage fills its own block and leaves the others zero, so an ID
+ * slot holds the same vocabulary at every stage. Stages share a block where their ID slots agree.
+ */
+const STAGE_BLOCKS = {
+  /** command, switch, checkSwitch; target adds its move. */
   fieldSlot: MAX_FIELD + 1,
   reward: (MAX_REWARDS + MAX_SHOP) * REWARD_WIDTH + 2,
   itemTarget: ITEM_WIDTH,
-  partySlotAndId: MAX_PARTY + 1,
+  learnMove: MAX_PARTY + 1,
+  evolution: MAX_PARTY + 1,
   biome: BIOMES.length,
-  mysteryEncounter: 1 + ME_TIERS.length + 1 + MAX_ME_OPTIONS * ME_OPTION_WIDTH,
-  mePokemon: 1 + MAX_ME_OPTIONS,
-  meSubOption: 1 + MAX_ME_OPTIONS + MAX_ME_SUB_OPTIONS,
+  /** mysteryEncounter, mePokemon and meSubOption: the encounter type, then each stage's own values. */
+  mysteryEncounter: Math.max(
+    1 + ME_TIERS.length + 1 + MAX_ME_OPTIONS * ME_OPTION_WIDTH,
+    1 + MAX_ME_OPTIONS,
+    1 + MAX_ME_OPTIONS + MAX_ME_SUB_OPTIONS,
+  ),
   catch: OWN_WIDTH,
 };
 
-export const STAGE_WIDTH = Math.max(...Object.values(STAGE_WIDTHS));
+const STAGE_BLOCK: Record<StageObs["kind"], keyof typeof STAGE_BLOCKS | null> = {
+  command: "fieldSlot",
+  target: "fieldSlot",
+  switch: "fieldSlot",
+  checkSwitch: "fieldSlot",
+  reward: "reward",
+  itemTarget: "itemTarget",
+  learnMove: "learnMove",
+  evolution: "evolution",
+  revive: null,
+  biome: "biome",
+  mysteryEncounter: "mysteryEncounter",
+  mePokemon: "mysteryEncounter",
+  meSubOption: "mysteryEncounter",
+  catch: "catch",
+};
+
+export const STAGE_WIDTH = Object.values(STAGE_BLOCKS).reduce((a, b) => a + b, 0);
 
 function encodeReward(w: Writer, option: RewardOptionObs): void {
-  w.id(itemIndex(option.id));
-  w.id(typeof option.args[0] === "number" ? option.args[0] : null);
+  w.id("item", itemIndex(option.id));
+  w.id("itemArg", itemArg(option.args));
   w.oneHot(option.tier, MODIFIER_TIERS);
   w.num(Math.log10(1 + option.cost) / 6);
   w.num(option.upgradeCount / 3);
 }
 
-/** The stage-specific part, in STAGE_WIDTH values. Every stage writes from the start of the same block. */
+/** The stage-specific part, in STAGE_WIDTH values: the stage's own block of STAGE_BLOCKS, zeros elsewhere. */
 function encodeStage(w: Writer, stage: StageObs): void {
+  for (const [block, width] of Object.entries(STAGE_BLOCKS)) {
+    w.fixed(width, () => {
+      if (block === STAGE_BLOCK[stage.kind]) {
+        encodeStageBlock(w, stage);
+      }
+    });
+  }
+}
+
+function encodeStageBlock(w: Writer, stage: StageObs): void {
   switch (stage.kind) {
     case "command":
     case "switch":
@@ -611,7 +714,7 @@ function encodeStage(w: Writer, stage: StageObs): void {
       return;
     case "target":
       w.oneHot(stage.fieldIndex, MAX_FIELD);
-      w.id(stage.moveId);
+      w.id("move", stage.moveId);
       return;
     case "reward":
       w.slots(stage.options, MAX_REWARDS, REWARD_WIDTH, o => encodeReward(w, o));
@@ -625,11 +728,11 @@ function encodeStage(w: Writer, stage: StageObs): void {
       return;
     case "learnMove":
       w.oneHot(stage.partySlot, MAX_PARTY);
-      w.id(stage.moveId);
+      w.id("move", stage.moveId);
       return;
     case "evolution":
       w.oneHot(stage.partySlot, MAX_PARTY);
-      w.id(stage.speciesId);
+      w.id("species", stage.speciesId);
       return;
     case "revive":
       return;
@@ -641,7 +744,7 @@ function encodeStage(w: Writer, stage: StageObs): void {
       );
       return;
     case "mysteryEncounter":
-      w.id(stage.encounterType);
+      w.id("meType", stage.encounterType);
       w.oneHot(ME_TIERS.indexOf(stage.tier), ME_TIERS.length);
       w.flag(stage.followUp);
       w.slots(stage.options, MAX_ME_OPTIONS, ME_OPTION_WIDTH, o => {
@@ -651,11 +754,11 @@ function encodeStage(w: Writer, stage: StageObs): void {
       });
       return;
     case "mePokemon":
-      w.id(stage.encounterType);
+      w.id("meType", stage.encounterType);
       w.oneHot(stage.option, MAX_ME_OPTIONS);
       return;
     case "meSubOption":
-      w.id(stage.encounterType);
+      w.id("meType", stage.encounterType);
       w.oneHot(stage.option, MAX_ME_OPTIONS);
       w.multiHot(range(Math.min(stage.labels.length, MAX_ME_SUB_OPTIONS)), MAX_ME_SUB_OPTIONS);
       return;
@@ -671,15 +774,46 @@ function range(n: number): number[] {
 
 export const OBS_DIM = STAGE_KINDS.length + STAGE_WIDTH + RUN_WIDTH + MAX_PARTY * OWN_WIDTH + BATTLE_WIDTH;
 
-/** The observation as OBS_DIM numbers. */
-export function encodeObservation(obs: Observation): number[] {
-  const w = new Writer();
+/** The observation as OBS_DIM numbers. `ids`, if given, gets the vocabulary of every ID slot written, by index. */
+export function encodeObservation(obs: Observation, ids?: Map<number, Vocab>): number[] {
+  const w = new Writer(ids);
   w.oneHot(STAGE_KINDS.indexOf(obs.stage.kind), STAGE_KINDS.length);
   w.fixed(STAGE_WIDTH, () => encodeStage(w, obs.stage));
   w.fixed(RUN_WIDTH, () => encodeRun(w, obs.run));
   w.slots(obs.party, MAX_PARTY, OWN_WIDTH, p => encodeOwnPokemon(w, p));
   w.fixed(BATTLE_WIDTH, () => encodeBattle(w, obs.battle));
   return w.values;
+}
+
+/** What the network needs to embed the ID slots: each vocabulary's size and the indices of its slots. */
+export interface ObsSpec {
+  obs_dim: number;
+  vocabs: Record<Vocab, { size: number; slots: number[] }>;
+}
+
+/**
+ * The ID slots of the observation vector, found by encoding `observations`, which between them must write
+ * every slot. Throws if two of them put different vocabularies at one index.
+ */
+export function obsSpec(observations: readonly Observation[]): ObsSpec {
+  const all = new Map<number, Vocab>();
+  for (const obs of observations) {
+    const ids = new Map<number, Vocab>();
+    encodeObservation(obs, ids);
+    for (const [index, vocab] of ids) {
+      if ((all.get(index) ?? vocab) !== vocab) {
+        throw new Error(`Index ${index} is a ${all.get(index)} slot and a ${vocab} slot`);
+      }
+      all.set(index, vocab);
+    }
+  }
+  const sizes = vocabSizes();
+  const vocabs = {} as ObsSpec["vocabs"];
+  for (const vocab of Object.keys(sizes) as Vocab[]) {
+    const slots = [...all].filter(([, v]) => v === vocab).map(([index]) => index);
+    vocabs[vocab] = { size: sizes[vocab], slots: slots.sort((a, b) => a - b) };
+  }
+  return { obs_dim: OBS_DIM, vocabs };
 }
 
 // #endregion
