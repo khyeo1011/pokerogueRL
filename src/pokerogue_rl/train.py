@@ -1,10 +1,10 @@
-"""PPO training over N parallel envs, one per bridge port (BASE_PORT .. BASE_PORT+N-1)."""
+"""MaskablePPO training over N parallel envs, one per bridge port (BASE_PORT .. BASE_PORT+N-1)."""
 
 import argparse
 from datetime import datetime
 from pathlib import Path
 
-from stable_baselines3 import PPO
+from sb3_contrib import MaskablePPO
 from stable_baselines3.common.vec_env import SubprocVecEnv, VecMonitor
 
 from pokerogue_rl.env import PokeRogueEnv
@@ -26,7 +26,7 @@ def main() -> None:
     run_dir.mkdir(parents=True)
 
     env = VecMonitor(SubprocVecEnv([make_env(args.base_port + i) for i in range(args.num_envs)]))
-    model = PPO("MlpPolicy", env, verbose=1)
+    model = MaskablePPO("MlpPolicy", env, verbose=1)
     model.learn(total_timesteps=args.timesteps)
     model.save(run_dir / "model")
     env.close()

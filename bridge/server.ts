@@ -1,60 +1,80 @@
-// Headless PokéRogue bridge: one game instance per process, served over TCP.
+// Headless PokéRogue bridge: one game per process, served over TCP to one env (src/pokerogue_rl/env.py).
 //
-// Protocol: newline-delimited JSON, one request -> one response.
-//   {"cmd": "reset", "seed": int|null}  -> {"obs": number[]}
-//   {"cmd": "step", "action": int}      -> {"obs": number[], "reward": number, "terminated": bool, "truncated": bool}
+// Protocol: newline-delimited JSON, one request -> one response, answered in order.
+//   {"cmd": "reset", "seed": string} -> {"obs": number[], "mask": bool[], "info": {...}}
+//   {"cmd": "step", "action": int}   -> {"obs": number[], "mask": bool[], "reward": number,
+//                                        "terminated": bool, "truncated": bool, "info": {...}}
+//   anything that fails               -> {"error": string}
+// `mask` marks the legal actions (all false on a run's last step); `info` is a StepInfo (bridge/session.ts).
+// The seed fixes the starter team and the game's RNG: training uses "train-<n>", never "eval-<n>".
 //
-// STUB: episodes are dummy data (action 0 earns reward) so the Python pipeline
-// can be exercised end to end. Replace with a real game driven through
-// the pokerogue/ submodule's headless test harness.
+// The game needs pokerogue's test harness, so the server runs inside vitest: bridge/serve/server.serve.ts
+// is its entry point, launched by scripts/start_server.sh.
 
-import { createServer } from "node:net";
-import { parseArgs } from "node:util";
+import { createServer, type Server } from "node:net";
+import type { Session } from "./session";
 
-// Must match OBS_DIM / N_ACTIONS in bridge/encoding.ts and src/pokerogue_rl/env.py.
+// Must match OBS_DIM / N_ACTIONS in bridge/encoding.ts (bridge/test/encoding.test.ts checks) and
+// src/pokerogue_rl/env.py (tests/test_constants.py checks).
 const OBS_DIM = 2102;
 const N_ACTIONS = 272;
-const EPISODE_LEN = 20;
 
-const { values } = parseArgs({ options: { port: { type: "string", default: "7700" } } });
-const port = Number(values.port);
-
-function observe(t: number): number[] {
-  const obs = new Array(OBS_DIM).fill(0);
-  obs[0] = t / EPISODE_LEN;
-  return obs;
+async function handle(session: Session, msg: { cmd?: unknown; seed?: unknown; action?: unknown }): Promise<object> {
+  switch (msg.cmd) {
+    case "reset":
+      if (typeof msg.seed !== "string") {
+        return { error: `reset needs a string seed, got ${JSON.stringify(msg.seed)}` };
+      }
+      return checked(await session.reset(msg.seed));
+    case "step": {
+      const { action } = msg;
+      if (!(typeof action === "number" && Number.isInteger(action) && action >= 0 && action < N_ACTIONS)) {
+        return { error: `action out of range: ${JSON.stringify(action)}` };
+      }
+      return checked(await session.step(action));
+    }
+    default:
+      return { error: `unknown cmd: ${JSON.stringify(msg.cmd)}` };
+  }
 }
 
-const server = createServer(socket => {
-  let t = 0;
-  let buffer = "";
+/** `result`, after checking it has the sizes the env expects. */
+function checked<T extends { obs: number[]; mask: boolean[] }>(result: T): T {
+  if (result.obs.length !== OBS_DIM || result.mask.length !== N_ACTIONS) {
+    throw new Error(`Sizes ${result.obs.length}/${result.mask.length}, expected ${OBS_DIM}/${N_ACTIONS}`);
+  }
+  return result;
+}
 
-  const handle = (msg: { cmd: string; action?: number }) => {
-    switch (msg.cmd) {
-      case "reset":
-        t = 0;
-        return { obs: observe(t) };
-      case "step":
-        if (!(Number.isInteger(msg.action) && msg.action! >= 0 && msg.action! < N_ACTIONS)) {
-          return { error: `action out of range: ${msg.action}` };
-        }
-        t += 1;
-        return { obs: observe(t), reward: msg.action === 0 ? 1 : 0, terminated: false, truncated: t >= EPISODE_LEN };
-      default:
-        return { error: `unknown cmd: ${msg.cmd}` };
-    }
-  };
+/** Serve `session` on 127.0.0.1:`port` (0: any free port), one request at a time. */
+export function serve(port: number, session: Session): Server {
+  const server = createServer(socket => {
+    let buffer = "";
+    // Requests run one after another, even if the client sends the next before the answer.
+    let queue = Promise.resolve();
 
-  socket.setEncoding("utf8");
-  socket.on("data", chunk => {
-    buffer += chunk;
-    let nl: number;
-    while ((nl = buffer.indexOf("\n")) >= 0) {
-      const line = buffer.slice(0, nl);
-      buffer = buffer.slice(nl + 1);
-      socket.write(`${JSON.stringify(handle(JSON.parse(line)))}\n`);
-    }
+    socket.setEncoding("utf8");
+    socket.on("data", chunk => {
+      buffer += chunk;
+      let nl: number;
+      while ((nl = buffer.indexOf("\n")) >= 0) {
+        const line = buffer.slice(0, nl);
+        buffer = buffer.slice(nl + 1);
+        queue = queue.then(async () => {
+          let response: object;
+          try {
+            response = await handle(session, JSON.parse(line));
+          } catch (error) {
+            response = { error: error instanceof Error ? `${error.name}: ${error.message}` : String(error) };
+          }
+          if (!socket.destroyed) {
+            socket.write(`${JSON.stringify(response)}\n`);
+          }
+        });
+      }
+    });
+    socket.on("error", () => socket.destroy());
   });
-});
-
-server.listen(port, "127.0.0.1", () => console.log(`bridge listening on 127.0.0.1:${port}`));
+  server.listen(port, "127.0.0.1");
+  return server;
+}
