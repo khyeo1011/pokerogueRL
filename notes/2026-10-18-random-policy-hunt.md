@@ -173,3 +173,7 @@ With the fixes, all five seeds play to game over, and so did 6,000 new runs (`rh
   draws under CPU load (36 boots of one seed with every thread busy: one draw each, the same Pokémon), and
   the clock (no timed event boundary near the date; time of day comes from the wave). If it shows up again,
   the diff says which of species, IVs, nature or shiny differed.
+  **Explained 2026-11-28:** shiny. The trainer and secret IDs, which decide shininess, were drawn from
+  unseeded `Math.random` when each GameManager built its GameData; `startClassicRun()` now seeds them.
+  With seeded IDs, `rhunt100-113244` no longer reaches its wave-62 battle, so its test builds that
+  battle with overrides instead. The other four seeds still hit their fixes.

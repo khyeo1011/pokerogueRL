@@ -64,13 +64,15 @@ describe("startClassicRun", () => {
 
   // The harness supports one GameManager per test: it resets its mocks and prompt interval between tests.
   describe("seeding", () => {
-    const runs: ReturnType<typeof pokemonOf>[] = [];
+    // The trainer and secret IDs decide which Pokémon are shiny, so they must come from the seed too.
+    const runs: { ids: number[]; pokemon: ReturnType<typeof pokemonOf> }[] = [];
 
     it.each(["seed-a", "seed-a", "seed-b"])("boots run %# with seed %s", async seed => {
       const game = new GameManager(phaserGame);
       await startClassicRun(game, seed, ...STARTERS);
       expect(game.scene.seed).toBe(seed);
-      runs.push(pokemonOf(game));
+      const { trainerId, secretId } = game.scene.gameData;
+      runs.push({ ids: [trainerId, secretId], pokemon: pokemonOf(game) });
     });
 
     it("gives the same Pokémon for the same seed and different ones for another", () => {
