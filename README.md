@@ -10,7 +10,7 @@ train.py ── SubprocVecEnv ──┬── PokeRogueEnv ──TCP:7700── 
                             └── ...
 ```
 
-> **Status:** the real game runs headlessly in the bridge's driver (`bridge/driver.ts`): every decision point, mystery encounters, observations, a scripted default policy, and stall detection. `scripts/run_games.sh` plays it in batches. The TCP server (`bridge/server.ts`) is still a stub that serves dummy episodes (action 0 earns reward), so the training pipeline can be tested end to end, but it doesn't serve the real game yet.
+> **Status:** the bridge serves the real game (`bridge/server.ts`, `bridge/session.ts`): the agent answers battle decisions (moves, targets, switches) and the greedy baseline answers the rest. Each episode is a run with a new random team. The reward is +1 per wave cleared plus HP shaping that cancels out over a run (`bridge/reward.ts`), so an episode's return is the waves it cleared. `train.py` trains MaskablePPO with the default MLP policy; embeddings, checkpoints and logs are next (#17, #19, #21).
 
 ## Requirements
 
@@ -31,7 +31,7 @@ scripts/setup.sh
 
 ## Running
 
-In one terminal, start N bridge processes on ports `7700 .. 7700+N-1`:
+In one terminal, start N bridge processes on ports `7700 .. 7700+N-1` (each is the game in a vitest process; they listen after a few seconds):
 
 ```bash
 scripts/start_server.sh 8
@@ -81,6 +81,7 @@ process slows down as it plays more waves (half speed after ~5,000), so restart 
 | `bridge/` | TypeScript bridge: runs a headless game and serves it over TCP |
 | `bridge/test/` | Vitest tests on pokerogue's harness (`scripts/test_bridge.sh`) |
 | `bridge/batch/` | Batch runner: many real-game runs per process (`scripts/run_games.sh`) |
+| `bridge/serve/` | The server's vitest entry point (`scripts/start_server.sh`) |
 | `src/pokerogue_rl/env.py` | Gymnasium env (client for one bridge) |
 | `src/pokerogue_rl/train.py` | Training entry point (`pokerogue-train`) |
 | `src/pokerogue_rl/games.py` | Launches batch runs in parallel and summarizes them |

@@ -1,0 +1,144 @@
+// Checks the training session and its server (issue #17) and the reward (issue #18): the agent only sees
+// battle decisions, a run's return is the waves it cleared (the shaping cancels out), runs replay from
+// their seed when several are played in one process, and the TCP protocol answers in order.
+// Run with scripts/test_bridge.sh session.
+
+import { connect } from "node:net";
+import type { AddressInfo } from "node:net";
+import Phaser from "phaser";
+import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { N_ACTIONS, OBS_DIM, STAGE_KINDS } from "../encoding";
+import { potential, SHAPING } from "../reward";
+import { serve } from "../server";
+import { NETWORK_STAGES, Session, type StepResult } from "../session";
+import { obs, snorlax, user } from "./built-observations";
+
+describe("potential", () => {
+  it("is 0 with both sides at full HP", () => {
+    expect(potential({ ...obs({ enemies: [snorlax({ hp: 1 })] }), party: [user()] })).toBe(0);
+  });
+
+  it("rises as enemies lose HP and falls as the party does", () => {
+    const party = [user({ hp: 100 }), user({ hp: 50 })];
+    const o = { ...obs({ enemies: [snorlax({ hp: 0.5 }), snorlax({ hp: 0 })] }), party };
+    expect(potential(o)).toBeCloseTo(SHAPING * (150 / 200 - 0.25));
+  });
+
+  it("counts no enemy term with no enemy on the field", () => {
+    expect(potential({ ...obs(), party: [user({ hp: 25 })] })).toBeCloseTo(SHAPING * 0.25);
+  });
+});
+
+/** The stage kind of an encoded observation, from its stage one-hot. */
+const stageOf = (vector: number[]) => STAGE_KINDS[vector.slice(0, STAGE_KINDS.length).indexOf(1)];
+
+describe("session", () => {
+  let session: Session;
+  /** Per seed: the rewards and observations of one run, joined. */
+  const traces = new Map<string, string[]>();
+
+  beforeAll(() => {
+    session = new Session(new Phaser.Game({ type: Phaser.HEADLESS }));
+  });
+
+  // Within the test: vitest restores mocks after it, and the driver's hooks must come off first.
+  afterEach(() => session.close());
+
+  /** Play a run on random unmasked indices, as MaskablePPO would, checking each step. */
+  async function play(seed: string): Promise<{ last: StepResult; total: number; trace: string[] }> {
+    let state = [...seed].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7);
+    let result = await session.reset(seed);
+    const trace: string[] = [];
+    let total = 0;
+    for (let n = 0; n < 5000; n++) {
+      expect(result.obs).toHaveLength(OBS_DIM);
+      expect(NETWORK_STAGES.has(stageOf(result.obs))).toBe(true);
+      trace.push(`${result.reward}|${result.obs.join()}`);
+      const allowed = result.mask.flatMap((legal, i) => (legal ? [i] : []));
+      state = (state * 1664525 + 1013904223) >>> 0;
+      result = await session.step(allowed[state % allowed.length]);
+      total += result.reward;
+      if (result.terminated || result.truncated) {
+        return { last: result, total, trace };
+      }
+    }
+    throw new Error(`Run ${seed} did not end in 5000 steps`);
+  }
+
+  it.each(["srv-a", "srv-b", "srv-a"])("plays %s with the agent on battle decisions", { timeout: 300_000 }, async seed => {
+    const { last, total, trace } = await play(seed);
+    expect(last.terminated).toBe(true);
+    expect(last.info.outcome).toBe("defeat");
+    expect(last.info.waves_cleared).toBe(last.info.wave - 1);
+    expect(total).toBeCloseTo(last.info.waves_cleared!, 9);
+    expect(last.mask).toEqual(new Array(N_ACTIONS).fill(false));
+    await expect(session.step(0)).rejects.toThrow("no run in progress");
+    if (traces.has(seed)) {
+      expect(trace).toEqual(traces.get(seed));
+    }
+    traces.set(seed, trace);
+  });
+});
+
+describe("server", () => {
+  it("answers requests in order, and errors without stopping", { timeout: 120_000 }, async () => {
+    const session = new Session(new Phaser.Game({ type: Phaser.HEADLESS }));
+    const server = serve(0, session);
+    await new Promise(resolve => server.once("listening", resolve));
+    const socket = connect((server.address() as AddressInfo).port, "127.0.0.1");
+    socket.setEncoding("utf8");
+    const lines: string[] = [];
+    let buffer = "";
+    let waiting: (() => void) | null = null;
+    socket.on("data", chunk => {
+      buffer += chunk;
+      let nl: number;
+      while ((nl = buffer.indexOf("\n")) >= 0) {
+        lines.push(buffer.slice(0, nl));
+        buffer = buffer.slice(nl + 1);
+      }
+      waiting?.();
+    });
+    /** Send `requests` at once, and return the next `requests.length` responses. */
+    const send = async (...requests: object[]) => {
+      const start = lines.length;
+      socket.write(requests.map(r => `${JSON.stringify(r)}\n`).join(""));
+      while (lines.length < start + requests.length) {
+        await new Promise<void>(resolve => {
+          waiting = resolve;
+        });
+      }
+      return lines.slice(start, start + requests.length).map(line => JSON.parse(line));
+    };
+
+    try {
+      const [noRun, badSeed, unknown] = await send(
+        { cmd: "step", action: 0 },
+        { cmd: "reset", seed: 7 },
+        { cmd: "jump" },
+      );
+      expect(noRun.error).toMatch("no run in progress");
+      expect(badSeed.error).toMatch("string seed");
+      expect(unknown.error).toMatch("unknown cmd");
+
+      const [reset] = await send({ cmd: "reset", seed: "srv-tcp" });
+      expect(reset.obs).toHaveLength(OBS_DIM);
+      expect(reset.info.wave).toBe(1);
+      const legal = (reset.mask as boolean[]).indexOf(true);
+      const illegal = (reset.mask as boolean[]).indexOf(false);
+      const [outOfRange, masked, step] = await send(
+        { cmd: "step", action: N_ACTIONS },
+        { cmd: "step", action: illegal },
+        { cmd: "step", action: legal },
+      );
+      expect(outOfRange.error).toMatch("out of range");
+      expect(masked.error).toBeDefined();
+      expect(step.obs).toHaveLength(OBS_DIM);
+      expect(typeof step.reward).toBe("number");
+    } finally {
+      socket.destroy();
+      server.close();
+      session.close();
+    }
+  });
+});
