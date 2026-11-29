@@ -1,8 +1,9 @@
 """Gymnasium environment backed by one bridge process (see bridge/server.ts).
 
 Each episode is a run of the real game with a new random team, seeded "train-<n>": the
-first reset takes n from its seed (or from the env's RNG), and each later reset adds one.
-`action_masks()` returns the legal actions of the last observation, for MaskablePPO.
+first reset takes n from its seed (or from the env's RNG), and each later reset adds `stride`.
+N envs with stride N and seeds s, s+1, ..., s+N-1 never play the same run. `info` carries the
+run's seed. `action_masks()` returns the legal actions of the last observation, for MaskablePPO.
 """
 
 import json
@@ -14,7 +15,7 @@ import numpy as np
 from gymnasium import spaces
 
 # Must match OBS_DIM and N_ACTIONS in bridge/server.ts and bridge/encoding.ts.
-OBS_DIM = 2102
+OBS_DIM = 2382
 N_ACTIONS = 272
 
 
@@ -32,14 +33,20 @@ def connect(host: str, port: int, timeout: float) -> socket.socket:
 
 class PokeRogueEnv(gym.Env):
     def __init__(
-        self, host: str = "127.0.0.1", port: int = 7700, connect_timeout: float = 120.0
+        self,
+        host: str = "127.0.0.1",
+        port: int = 7700,
+        connect_timeout: float = 120.0,
+        stride: int = 1,
     ):
         self.observation_space = spaces.Box(-np.inf, np.inf, (OBS_DIM,), np.float32)
         self.action_space = spaces.Discrete(N_ACTIONS)
         self._sock = connect(host, port, connect_timeout)
         self._io = self._sock.makefile("rw")
         self._mask = np.zeros(N_ACTIONS, bool)
+        self._stride = stride
         self._run: int | None = None
+        self._seed: str | None = None
 
     def _call(self, msg: dict) -> dict:
         self._io.write(json.dumps(msg) + "\n")
@@ -56,14 +63,16 @@ class PokeRogueEnv(gym.Env):
             self._run = seed
         elif self._run is None:
             self._run = int(self.np_random.integers(2**31))
-        resp = self._call({"cmd": "reset", "seed": f"train-{self._run}"})
-        self._run += 1
-        return np.asarray(resp["obs"], np.float32), resp["info"]
+        self._seed = f"train-{self._run}"
+        resp = self._call({"cmd": "reset", "seed": self._seed})
+        self._run += self._stride
+        return np.asarray(resp["obs"], np.float32), resp["info"] | {"seed": self._seed}
 
     def step(self, action):
         resp = self._call({"cmd": "step", "action": int(action)})
         obs = np.asarray(resp["obs"], np.float32)
-        return obs, resp["reward"], resp["terminated"], resp["truncated"], resp["info"]
+        info = resp["info"] | {"seed": self._seed}
+        return obs, resp["reward"], resp["terminated"], resp["truncated"], info
 
     def action_masks(self) -> np.ndarray:
         return self._mask
