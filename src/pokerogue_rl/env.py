@@ -121,7 +121,7 @@ class PokeRogueEnv(gym.Env):
                 self._disconnect()
                 if time.monotonic() > deadline:
                     raise
-                log.warning("bridge on port %d lost on reset of %s (%s), retrying", self._port, self._seed, e)
+                log.warning("bridge on port %d closed on reset of %s (%s), reconnecting", self._port, self._seed, e)
         self._run += self._stride
         return self._obs, resp["info"] | {"seed": self._seed}
 

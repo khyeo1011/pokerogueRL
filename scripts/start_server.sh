@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
 # Start N headless bridge processes on BASE_PORT .. BASE_PORT+N-1, restarting any that exits. Ctrl-C stops all.
+# Each bridge exits after BRIDGE_MAX_RUNS runs (0: never) and starts again, which bounds its heap.
 # Usage: scripts/start_server.sh [NUM_ENVS]
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 NUM_ENVS="${1:-4}"
 BASE_PORT="${BASE_PORT:-7700}"
+export BRIDGE_MAX_RUNS="${BRIDGE_MAX_RUNS:-1000}"
 
 # corepack picks the pnpm version from the cwd's package.json, so run it from inside pokerogue.
 cd "$ROOT/pokerogue"
@@ -23,7 +25,8 @@ bridge() {
     local status=0
     wait "$group" || status=$?
     echo "bridge on port $port exited ($status), restarting" >&2
-    sleep 1
+    # 0 is a bridge that played BRIDGE_MAX_RUNS runs. Anything else failed: don't restart in a tight loop.
+    [[ $status == 0 ]] || sleep 1
   done
 }
 

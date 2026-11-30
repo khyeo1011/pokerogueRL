@@ -195,4 +195,35 @@ describe("server", () => {
       server.close();
     }
   });
+
+  it("stops after maxRuns runs, answering nothing more", async () => {
+    // Every step ends the run.
+    let resets = 0;
+    const result = { obs: new Array(OBS_DIM).fill(0), mask: new Array(N_ACTIONS).fill(false), info: { wave: 1 } };
+    const session = {
+      reset: async () => {
+        resets++;
+        return result;
+      },
+      step: async () => ({ ...result, reward: 0, terminated: true, truncated: false }),
+    };
+    const server = serve(0, session as unknown as Session, 2);
+    await new Promise(resolve => server.once("listening", resolve));
+    const stopped = new Promise(resolve => server.once("maxRuns", resolve));
+    const errored = new Promise(resolve => server.once("error", resolve));
+    const socket = connect((server.address() as AddressInfo).port, "127.0.0.1");
+    const closed = new Promise(resolve => socket.on("close", resolve));
+    let answers = 0;
+    socket.setEncoding("utf8");
+    socket.on("data", chunk => (answers += chunk.split("\n").length - 1));
+    const run = `${JSON.stringify({ cmd: "reset", seed: "x" })}\n${JSON.stringify({ cmd: "step", action: 0 })}\n`;
+
+    socket.write(run + run + run);
+    await stopped;
+    await closed;
+    expect(answers).toBe(4);
+    expect(resets).toBe(2);
+    expect(server.listening).toBe(false);
+    expect(await Promise.race([errored, new Promise(resolve => setTimeout(() => resolve("none"), 200))])).toBe("none");
+  });
 });

@@ -12,7 +12,7 @@
 // is its entry point, launched by scripts/start_server.sh.
 
 import { createServer, type Server } from "node:net";
-import type { Session } from "./session";
+import type { Session, StepResult } from "./session";
 
 // Must match OBS_DIM / N_ACTIONS in bridge/encoding.ts (bridge/test/encoding.test.ts checks) and
 // src/pokerogue_rl/env.py (tests/test_constants.py checks).
@@ -52,8 +52,14 @@ function checked<T extends { obs: number[]; mask: boolean[] }>(result: T): T {
  * A client that disconnects before its answer (the env gave up on a step that hung) leaves the session
  * busy in a state no one will answer for, and a new client would interleave with it. The server then
  * emits an error, so the process ends and scripts/start_server.sh starts a fresh one.
+ *
+ * After answering the last step of run `maxRuns`, the server stops: it closes the connection, answers
+ * nothing more and emits "maxRuns", so the process can end and start again fresh (its heap grows by
+ * ~1.5 MB per run). The env's next reset finds the connection closed and reconnects.
  */
-export function serve(port: number, session: Session): Server {
+export function serve(port: number, session: Session, maxRuns = Number.POSITIVE_INFINITY): Server {
+  let runs = 0;
+  let stopped = false;
   const server = createServer(socket => {
     let buffer = "";
     // Requests run one after another, even if the client sends the next before the answer.
@@ -62,7 +68,7 @@ export function serve(port: number, session: Session): Server {
 
     socket.setEncoding("utf8");
     socket.on("close", () => {
-      if (pending > 0) {
+      if (pending > 0 && !stopped) {
         server.emit("error", new Error("Client disconnected while a request was running"));
       }
     });
@@ -74,6 +80,10 @@ export function serve(port: number, session: Session): Server {
         buffer = buffer.slice(nl + 1);
         pending++;
         queue = queue.then(async () => {
+          if (stopped) {
+            pending--;
+            return;
+          }
           let response: object;
           try {
             response = await handle(session, JSON.parse(line));
@@ -83,6 +93,13 @@ export function serve(port: number, session: Session): Server {
           pending--;
           if (!socket.destroyed) {
             socket.write(`${JSON.stringify(response)}\n`);
+          }
+          const { terminated, truncated } = response as Partial<StepResult>;
+          if ((terminated || truncated) && ++runs >= maxRuns) {
+            stopped = true;
+            socket.end();
+            server.close();
+            server.emit("maxRuns");
           }
         });
       }
