@@ -15,7 +15,9 @@
 //     aimed at it throws. That happens after fleeing a double battle, when a trap's damage animation at
 //     turn end targets an enemy the flee destroyed (`CommonBattleAnim.play`, "reading 'setPosition'").
 //     It also keeps every destroyed Pokémon and battle info reachable from the scene, which the harness
-//     reuses for every GameManager. restoreRealGame() makes the mock containers drop destroyed children.
+//     reuses for every GameManager. restoreRealGame() makes the mock containers drop destroyed children,
+//     including a MockSprite whose Phaser sprite is destroyed: MockSprite only wraps one, so it isn't a
+//     Phaser object itself, and the field kept every destroyed one (~20 per wave played).
 //   - Mock objects and sprites pile up: the mock texture manager keeps every object it creates in a list
 //     nothing reads, and the Tera sparkle handler only forgets destroyed sprites on a tween repeat, which
 //     the mock tweens never fire. Each mock sprite wraps a real Phaser sprite, which listens on the
@@ -23,6 +25,9 @@
 //     of listeners grew by ~1,000 per run, and every sprite destroyed searches it, so a process got slower
 //     with each run until, after ~100 runs, a run took minutes. restoreRealGame() empties all three (the
 //     listener only stops a sprite whose animation is removed from the manager, which never happens).
+//     The same sprites wait in the scene's update list, which only the scene's update loop drains, and
+//     that never runs here. Adding and removing a sprite searches the list, so restoreRealGame() empties
+//     it too.
 //
 // One upstream error is dropped instead of undone: resetSummonData() starts a Transform-reverting
 // loadAssets() that nothing awaits, and leaveField(..., destroy) destroys the Pokémon right after (a
@@ -85,6 +90,7 @@ import { ResetStatusPhase } from "#phases/reset-status-phase";
 import { SelectStarterPhase } from "#phases/select-starter-phase";
 import type { GameManager } from "#test/framework/game-manager";
 import { MockContainer } from "#test/mocks/mocks-container/mock-container";
+import { MockSprite } from "#test/mocks/mocks-container/mock-sprite";
 import { generateStarters } from "#test/utils/game-manager-utils";
 import type { PhaseString } from "#types/phase-types";
 import Phaser from "phaser";
@@ -122,6 +128,16 @@ export function restoreRealGame(): void {
   (globalScene.textures as unknown as { list: unknown[] }).list.length = 0;
   globalScene["spriteTeraSparkleHandler"].removeAll();
   globalScene.anims.removeAllListeners(Phaser.Animations.Events.REMOVE_ANIMATION);
+  const updateList = globalScene.sys.updateList as unknown as {
+    _pending: unknown[];
+    _active: unknown[];
+    _destroy: unknown[];
+    _toProcess: number;
+  };
+  updateList._pending.length = 0;
+  updateList._active.length = 0;
+  updateList._destroy.length = 0;
+  updateList._toProcess = 0;
   if (!(MOCK_ADD in MockContainer.prototype)) {
     dropDestroyedChildren();
   }
@@ -142,14 +158,16 @@ export function restoreRealGame(): void {
   }
 }
 
-/** Make MockContainer remove a (real Phaser) child when the child is destroyed, like Container.addHandler. */
+/** Make MockContainer remove a (real Phaser or MockSprite) child when the child is destroyed, like Container.addHandler. */
 function dropDestroyedChildren(): void {
   const proto = MockContainer.prototype as MockContainer & { [MOCK_ADD]?: true };
   const { add, addAt } = proto;
   const listen = (container: MockContainer, obj: unknown) => {
     for (const child of Array.isArray(obj) ? obj : [obj]) {
-      if (child instanceof Phaser.GameObjects.GameObject) {
-        child.once(Phaser.GameObjects.Events.DESTROY, () => container.remove(child as any));
+      // A MockSprite's destroy() destroys the Phaser sprite it wraps.
+      const target = child instanceof MockSprite ? child["phaserSprite"] : child;
+      if (target instanceof Phaser.GameObjects.GameObject) {
+        target.once(Phaser.GameObjects.Events.DESTROY, () => container.remove(child as any));
       }
     }
   };

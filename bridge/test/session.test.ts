@@ -5,8 +5,10 @@
 
 import { connect } from "node:net";
 import type { AddressInfo } from "node:net";
+import { globalScene } from "#app/global-scene";
+import { MockSprite } from "#test/mocks/mocks-container/mock-sprite";
 import Phaser from "phaser";
-import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { N_ACTIONS, OBS_DIM, STAGE_KINDS } from "../encoding";
 import { potential, SHAPING } from "../reward";
 import { serve } from "../server";
@@ -77,6 +79,26 @@ describe("session", () => {
       expect(trace).toEqual(traces.get(seed));
     }
     traces.set(seed, trace);
+  });
+
+  // Each of these grew with every wave a process played, and slowed it down (searching the lists).
+  it("leaves no sprites or spy calls of a run behind", { timeout: 300_000 }, async () => {
+    await play("srv-a");
+    const scene = globalScene;
+    const updateList = scene.sys.updateList as unknown as { _pending: unknown[] };
+    const pending = [...updateList._pending];
+    // One of the GameManager's spies. Their calls and implementations hold the run's Pokémon and GameManager.
+    const spy = vi.spyOn(scene.ui, "shouldSkipDialogue");
+    scene.ui.shouldSkipDialogue("dialogue");
+    expect(pending.length).toBeGreaterThan(0);
+    expect(spy.mock.calls.length).toBeGreaterThan(0);
+    const destroyed = scene.field.list.filter(c => c instanceof MockSprite && c["phaserSprite"].scene == null);
+    expect(destroyed).toEqual([]);
+
+    session.close();
+    expect(spy.mock.calls).toEqual([]);
+    await session.reset("srv-b");
+    expect(updateList._pending.filter(sprite => pending.includes(sprite))).toEqual([]);
   });
 });
 
