@@ -6,11 +6,15 @@ masks); action 0 earns reward. An episode ends (truncated) after EPISODE_LEN ste
 terminates if action 3 is taken. Each connection plays its own episodes.
 
 Set `server.fault` to "die" or "hang" to make the next step get no answer: "die" closes the
-connection, "hang" holds it open until the client leaves. The fault applies once.
+connection, "hang" holds it open until the client leaves. "rst" resets the next connection as soon
+as it is accepted, as a bridge exiting with clients in its backlog does. A fault applies once. A restart is
+answered and closes the connection, as the real bridge exits; `server.restarts` counts them.
 """
 
 import json
+import socket
 import socketserver
+import struct
 import threading
 
 from pokerogue_rl.env import N_ACTIONS, OBS_DIM
@@ -23,10 +27,15 @@ class Server(socketserver.ThreadingTCPServer):
     allow_reuse_address = True
     daemon_threads = True
     fault: str | None = None
+    restarts = 0
 
 
 class Handler(socketserver.StreamRequestHandler):
     def handle(self):
+        if self.server.fault == "rst":
+            self.server.fault = None
+            self.connection.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+            return
         t = None
         for line in self.rfile:
             msg = json.loads(line)
@@ -34,6 +43,10 @@ class Handler(socketserver.StreamRequestHandler):
                 fault, self.server.fault = self.server.fault, None
                 if fault == "hang":
                     self.rfile.read()
+                return
+            if msg["cmd"] == "restart":
+                self.server.restarts += 1
+                self.wfile.write(b'{"restarting": true}\n')
                 return
             if msg["cmd"] == "reset":
                 t = 0

@@ -4,6 +4,7 @@
 //   {"cmd": "reset", "seed": string} -> {"obs": number[], "mask": bool[], "info": {...}}
 //   {"cmd": "step", "action": int}   -> {"obs": number[], "mask": bool[], "reward": number,
 //                                        "terminated": bool, "truncated": bool, "info": {...}}
+//   {"cmd": "restart"}               -> {"restarting": true}, then the server stops (see serve())
 //   anything that fails               -> {"error": string}
 // `mask` marks the legal actions (all false on a run's last step); `info` is a StepInfo (bridge/session.ts).
 // The seed fixes the starter team and the game's RNG: training uses "train-<n>", never "eval-<n>".
@@ -33,6 +34,8 @@ async function handle(session: Session, msg: { cmd?: unknown; seed?: unknown; ac
       }
       return checked(await session.step(action));
     }
+    case "restart":
+      return { restarting: true };
     default:
       return { error: `unknown cmd: ${JSON.stringify(msg.cmd)}` };
   }
@@ -53,9 +56,9 @@ function checked<T extends { obs: number[]; mask: boolean[] }>(result: T): T {
  * busy in a state no one will answer for, and a new client would interleave with it. The server then
  * emits an error, so the process ends and scripts/start_server.sh starts a fresh one.
  *
- * After answering the last step of run `maxRuns`, the server stops: it closes the connection, answers
- * nothing more and emits "maxRuns", so the process can end and start again fresh (its heap grows by
- * ~1.5 MB per run). The env's next reset finds the connection closed and reconnects.
+ * After answering a restart, or the last step of run `maxRuns`, the server stops: it closes the connection
+ * and the listening socket, answers nothing more and emits "stop", so the process can end and start again
+ * with a fresh heap (it grows by ~0.3 MB per run). The env reconnects once the new process listens.
  */
 export function serve(port: number, session: Session, maxRuns = Number.POSITIVE_INFINITY): Server {
   let runs = 0;
@@ -95,11 +98,11 @@ export function serve(port: number, session: Session, maxRuns = Number.POSITIVE_
             socket.write(`${JSON.stringify(response)}\n`);
           }
           const { terminated, truncated } = response as Partial<StepResult>;
-          if ((terminated || truncated) && ++runs >= maxRuns) {
+          if ("restarting" in response || ((terminated || truncated) && ++runs >= maxRuns)) {
             stopped = true;
             socket.end();
             server.close();
-            server.emit("maxRuns");
+            server.emit("stop");
           }
         });
       }

@@ -220,7 +220,7 @@ describe("server", () => {
     };
     const server = serve(0, session as unknown as Session, 2);
     await new Promise(resolve => server.once("listening", resolve));
-    const stopped = new Promise(resolve => server.once("maxRuns", resolve));
+    const stopped = new Promise(resolve => server.once("stop", resolve));
     const errored = new Promise(resolve => server.once("error", resolve));
     const socket = connect((server.address() as AddressInfo).port, "127.0.0.1");
     const closed = new Promise(resolve => socket.on("close", resolve));
@@ -236,5 +236,22 @@ describe("server", () => {
     expect(resets).toBe(2);
     expect(server.listening).toBe(false);
     expect(await Promise.race([errored, new Promise(resolve => setTimeout(() => resolve("none"), 200))])).toBe("none");
+  });
+
+  it("stops after answering a restart", async () => {
+    const server = serve(0, {} as Session);
+    await new Promise(resolve => server.once("listening", resolve));
+    const stopped = new Promise(resolve => server.once("stop", resolve));
+    const socket = connect((server.address() as AddressInfo).port, "127.0.0.1");
+    let received = "";
+    socket.setEncoding("utf8");
+    socket.on("data", chunk => (received += chunk));
+    const closed = new Promise(resolve => socket.on("close", resolve));
+
+    socket.write(`${JSON.stringify({ cmd: "restart" })}\n${JSON.stringify({ cmd: "jump" })}\n`);
+    await stopped;
+    await closed;
+    expect(received).toBe(`${JSON.stringify({ restarting: true })}\n`);
+    expect(server.listening).toBe(false);
   });
 });

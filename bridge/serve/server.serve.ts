@@ -3,8 +3,8 @@
 // Launched by scripts/start_server.sh, which starts it again when it exits. A server error (the port in
 // use, a client gone with a request running) fails the test, and vitest then exits.
 //
-// BRIDGE_MAX_RUNS (default 0: no limit): after that many runs the test ends, so the process exits and
-// starts again with a fresh heap.
+// The test ends, so the process exits and starts again with a fresh heap, when the env asks for a restart
+// or after BRIDGE_MAX_RUNS runs (default 0: no limit).
 
 import Phaser from "phaser";
 import { it } from "vitest";
@@ -20,9 +20,9 @@ it("serves the game", { timeout: 2 ** 31 - 1 }, async () => {
   server.on("listening", () => process.stdout.write(`bridge listening on 127.0.0.1:${PORT}\n`));
   await new Promise<void>((resolve, reject) => {
     server.on("error", reject);
-    server.on("maxRuns", resolve);
+    server.on("stop", resolve);
   });
   // Before vitest restores the mocks under the driver's hooks.
   session.close();
-  process.stdout.write(`bridge on 127.0.0.1:${PORT} played ${MAX_RUNS} runs, exiting\n`);
+  process.stdout.write(`bridge on 127.0.0.1:${PORT} exiting to restart\n`);
 });
