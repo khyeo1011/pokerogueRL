@@ -83,6 +83,9 @@ describe("session", () => {
 
   // Each of these grew with every wave a process played, and slowed it down (searching the lists).
   it("leaves no sprites, timers, spy calls or game data of a run behind", { timeout: 300_000 }, async () => {
+    // Earlier test files in this worker may have left destroyed sprites on the field: their tests boot
+    // through the harness, before restoreRealGame() first makes the field drop them.
+    const onField = new Set(globalScene.field.list);
     await play("srv-a");
     const scene = globalScene;
     const updateList = scene.sys.updateList as unknown as { _pending: unknown[] };
@@ -95,7 +98,9 @@ describe("session", () => {
     const spy = vi.spyOn(scene.ui, "shouldSkipDialogue");
     scene.ui.shouldSkipDialogue("dialogue");
     expect([pending.length, idleTimers.length, icons.length, spy.mock.calls.length]).not.toContain(0);
-    const destroyed = scene.field.list.filter(c => c instanceof MockSprite && c["phaserSprite"].scene == null);
+    const destroyed = scene.field.list.filter(
+      c => !onField.has(c) && c instanceof MockSprite && c["phaserSprite"].scene == null,
+    );
     expect(destroyed).toEqual([]);
     const text = scene.add.text(0, 0, "x");
     scene.fieldUI.add(text);
