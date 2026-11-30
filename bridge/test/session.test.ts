@@ -141,4 +141,36 @@ describe("server", () => {
       session.close();
     }
   });
+
+  it("errors when a client leaves before its answer, so the process restarts", async () => {
+    // A reset that runs until the test lets it finish, like a step that hangs.
+    let finish = () => {};
+    const session = { reset: () => new Promise(resolve => (finish = () => resolve({ obs: [], mask: [] }))) };
+    const server = serve(0, session as unknown as Session);
+    await new Promise(resolve => server.once("listening", resolve));
+    const port = (server.address() as AddressInfo).port;
+    const errored = new Promise<Error>(resolve => server.once("error", resolve));
+    const leave = (request?: object) =>
+      new Promise<void>(resolve => {
+        const socket = connect(port, "127.0.0.1", () => {
+          if (request != null) {
+            socket.write(`${JSON.stringify(request)}\n`);
+          }
+          // Give the server time to read the request before the client leaves.
+          setTimeout(() => socket.destroy(), 50);
+        });
+        socket.on("close", () => resolve());
+      });
+    const within = (ms: number) => new Promise(resolve => setTimeout(() => resolve("none"), ms));
+
+    try {
+      await leave();
+      expect(await Promise.race([errored, within(200)])).toBe("none");
+      await leave({ cmd: "reset", seed: "hang" });
+      expect(await Promise.race([errored, within(2000)])).toMatchObject({ message: /while a request was running/ });
+    } finally {
+      finish();
+      server.close();
+    }
+  });
 });

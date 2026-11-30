@@ -46,20 +46,33 @@ function checked<T extends { obs: number[]; mask: boolean[] }>(result: T): T {
   return result;
 }
 
-/** Serve `session` on 127.0.0.1:`port` (0: any free port), one request at a time. */
+/**
+ * Serve `session` on 127.0.0.1:`port` (0: any free port), one request at a time.
+ *
+ * A client that disconnects before its answer (the env gave up on a step that hung) leaves the session
+ * busy in a state no one will answer for, and a new client would interleave with it. The server then
+ * emits an error, so the process ends and scripts/start_server.sh starts a fresh one.
+ */
 export function serve(port: number, session: Session): Server {
   const server = createServer(socket => {
     let buffer = "";
     // Requests run one after another, even if the client sends the next before the answer.
     let queue = Promise.resolve();
+    let pending = 0;
 
     socket.setEncoding("utf8");
+    socket.on("close", () => {
+      if (pending > 0) {
+        server.emit("error", new Error("Client disconnected while a request was running"));
+      }
+    });
     socket.on("data", chunk => {
       buffer += chunk;
       let nl: number;
       while ((nl = buffer.indexOf("\n")) >= 0) {
         const line = buffer.slice(0, nl);
         buffer = buffer.slice(nl + 1);
+        pending++;
         queue = queue.then(async () => {
           let response: object;
           try {
@@ -67,6 +80,7 @@ export function serve(port: number, session: Session): Server {
           } catch (error) {
             response = { error: error instanceof Error ? `${error.name}: ${error.message}` : String(error) };
           }
+          pending--;
           if (!socket.destroyed) {
             socket.write(`${JSON.stringify(response)}\n`);
           }

@@ -1,6 +1,7 @@
 // Entry point of the bridge server (bridge/server.ts). The game needs pokerogue's test harness (jsdom,
 // test/setup/*), so the server is one test that never ends. BRIDGE_PORT sets the port (default 7700).
-// Launched by scripts/start_server.sh.
+// Launched by scripts/start_server.sh, which starts it again when it exits. A server error (the port in
+// use, a client gone with a request running) fails the test, and vitest then exits.
 
 import Phaser from "phaser";
 import { it } from "vitest";

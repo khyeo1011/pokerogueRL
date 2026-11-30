@@ -4,6 +4,9 @@ CI runs pytest without the pokerogue submodule, so the Python side is tested aga
 The mask allows actions 0-3, but any action is accepted (gymnasium's check_env ignores
 masks); action 0 earns reward. An episode ends (truncated) after EPISODE_LEN steps, or
 terminates if action 3 is taken. Each connection plays its own episodes.
+
+Set `server.fault` to "die" or "hang" to make the next step get no answer: "die" closes the
+connection, "hang" holds it open until the client leaves. The fault applies once.
 """
 
 import json
@@ -16,11 +19,22 @@ EPISODE_LEN = 20
 LEGAL = range(4)
 
 
+class Server(socketserver.ThreadingTCPServer):
+    allow_reuse_address = True
+    daemon_threads = True
+    fault: str | None = None
+
+
 class Handler(socketserver.StreamRequestHandler):
     def handle(self):
         t = None
         for line in self.rfile:
             msg = json.loads(line)
+            if msg["cmd"] == "step" and self.server.fault:
+                fault, self.server.fault = self.server.fault, None
+                if fault == "hang":
+                    self.rfile.read()
+                return
             if msg["cmd"] == "reset":
                 t = 0
                 resp = {"obs": obs(t), "mask": mask(), "info": {"wave": 1}}
@@ -54,9 +68,8 @@ def mask() -> list[bool]:
     return [i in LEGAL for i in range(N_ACTIONS)]
 
 
-def start() -> tuple[socketserver.ThreadingTCPServer, int]:
-    """Serve on a free port in a background thread. Returns the server and its port."""
-    server = socketserver.ThreadingTCPServer(("127.0.0.1", 0), Handler)
-    server.daemon_threads = True
+def start(port: int = 0) -> tuple[Server, int]:
+    """Serve on `port` (0: a free one) in a background thread. Returns the server and its port."""
+    server = Server(("127.0.0.1", port), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     return server, server.server_address[1]
