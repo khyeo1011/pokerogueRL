@@ -82,23 +82,34 @@ describe("session", () => {
   });
 
   // Each of these grew with every wave a process played, and slowed it down (searching the lists).
-  it("leaves no sprites or spy calls of a run behind", { timeout: 300_000 }, async () => {
+  it("leaves no sprites, timers, spy calls or game data of a run behind", { timeout: 300_000 }, async () => {
     await play("srv-a");
     const scene = globalScene;
     const updateList = scene.sys.updateList as unknown as { _pending: unknown[] };
     const pending = [...updateList._pending];
+    const activeTimers = () => (scene.time as unknown as { _active: Phaser.Time.TimerEvent[] })._active;
+    const idleTimers = activeTimers().filter(timer => timer.callback == null);
+    const icons = scene.ui.handlers.flatMap(h => [...(h["iconAnimHandler"]?.["icons"].keys() ?? [])]);
+    const gameData = scene.gameData;
     // One of the GameManager's spies. Their calls and implementations hold the run's Pokémon and GameManager.
     const spy = vi.spyOn(scene.ui, "shouldSkipDialogue");
     scene.ui.shouldSkipDialogue("dialogue");
-    expect(pending.length).toBeGreaterThan(0);
-    expect(spy.mock.calls.length).toBeGreaterThan(0);
+    expect([pending.length, idleTimers.length, icons.length, spy.mock.calls.length]).not.toContain(0);
     const destroyed = scene.field.list.filter(c => c instanceof MockSprite && c["phaserSprite"].scene == null);
     expect(destroyed).toEqual([]);
+    const text = scene.add.text(0, 0, "x");
+    scene.fieldUI.add(text);
+    text.destroy();
+    expect(scene.fieldUI.list).not.toContain(text);
 
     session.close();
     expect(spy.mock.calls).toEqual([]);
     await session.reset("srv-b");
     expect(updateList._pending.filter(sprite => pending.includes(sprite))).toEqual([]);
+    expect(idleTimers.filter(timer => activeTimers().includes(timer))).toEqual([]);
+    const iconsNow = scene.ui.handlers.flatMap(h => [...(h["iconAnimHandler"]?.["icons"].keys() ?? [])]);
+    expect(iconsNow.filter(icon => icons.includes(icon))).toEqual([]);
+    expect(gameData.dexData).toEqual({});
   });
 });
 
