@@ -4,6 +4,7 @@
 //   {"cmd": "reset", "seed": string} -> {"obs": number[], "mask": bool[], "info": {...}}
 //   {"cmd": "step", "action": int}   -> {"obs": number[], "mask": bool[], "reward": number,
 //                                        "terminated": bool, "truncated": bool, "info": {...}}
+//   {"cmd": "restart"}               -> {"restarting": true}, then the server stops (see serve())
 //   anything that fails               -> {"error": string}
 // `mask` marks the legal actions (all false on a run's last step); `info` is a StepInfo (bridge/session.ts).
 // The seed fixes the starter team and the game's RNG: training uses "train-<n>", never "eval-<n>".
@@ -12,7 +13,7 @@
 // is its entry point, launched by scripts/start_server.sh.
 
 import { createServer, type Server } from "node:net";
-import type { Session } from "./session";
+import type { Session, StepResult } from "./session";
 
 // Must match OBS_DIM / N_ACTIONS in bridge/encoding.ts (bridge/test/encoding.test.ts checks) and
 // src/pokerogue_rl/env.py (tests/test_constants.py checks).
@@ -33,6 +34,8 @@ async function handle(session: Session, msg: { cmd?: unknown; seed?: unknown; ac
       }
       return checked(await session.step(action));
     }
+    case "restart":
+      return { restarting: true };
     default:
       return { error: `unknown cmd: ${JSON.stringify(msg.cmd)}` };
   }
@@ -46,29 +49,60 @@ function checked<T extends { obs: number[]; mask: boolean[] }>(result: T): T {
   return result;
 }
 
-/** Serve `session` on 127.0.0.1:`port` (0: any free port), one request at a time. */
-export function serve(port: number, session: Session): Server {
+/**
+ * Serve `session` on 127.0.0.1:`port` (0: any free port), one request at a time.
+ *
+ * A client that disconnects before its answer (the env gave up on a step that hung) leaves the session
+ * busy in a state no one will answer for, and a new client would interleave with it. The server then
+ * emits an error, so the process ends and scripts/start_server.sh starts a fresh one.
+ *
+ * After answering a restart, or the last step of run `maxRuns`, the server stops: it closes the connection
+ * and the listening socket, answers nothing more and emits "stop", so the process can end and start again
+ * with a fresh heap (it grows by ~0.3 MB per run). The env reconnects once the new process listens.
+ */
+export function serve(port: number, session: Session, maxRuns = Number.POSITIVE_INFINITY): Server {
+  let runs = 0;
+  let stopped = false;
   const server = createServer(socket => {
     let buffer = "";
     // Requests run one after another, even if the client sends the next before the answer.
     let queue = Promise.resolve();
+    let pending = 0;
 
     socket.setEncoding("utf8");
+    socket.on("close", () => {
+      if (pending > 0 && !stopped) {
+        server.emit("error", new Error("Client disconnected while a request was running"));
+      }
+    });
     socket.on("data", chunk => {
       buffer += chunk;
       let nl: number;
       while ((nl = buffer.indexOf("\n")) >= 0) {
         const line = buffer.slice(0, nl);
         buffer = buffer.slice(nl + 1);
+        pending++;
         queue = queue.then(async () => {
+          if (stopped) {
+            pending--;
+            return;
+          }
           let response: object;
           try {
             response = await handle(session, JSON.parse(line));
           } catch (error) {
             response = { error: error instanceof Error ? `${error.name}: ${error.message}` : String(error) };
           }
+          pending--;
           if (!socket.destroyed) {
             socket.write(`${JSON.stringify(response)}\n`);
+          }
+          const { terminated, truncated } = response as Partial<StepResult>;
+          if ("restarting" in response || ((terminated || truncated) && ++runs >= maxRuns)) {
+            stopped = true;
+            socket.end();
+            server.close();
+            server.emit("stop");
           }
         });
       }

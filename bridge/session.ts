@@ -7,7 +7,8 @@
 // bridge/reward.ts: waves cleared since the last step, plus the change in shaping potential.
 //
 // The harness resets the game between tests (vitest's restoreMocks, and the setup's afterEach clears
-// PromptHandler's interval), but a server plays every run in one test, so close() does both itself.
+// PromptHandler's interval), but a server plays every run in one test, so close() does both itself,
+// and also resets the spies, which vitest would otherwise keep with what they hold for the whole test.
 // A new GameManager throws if the interval was not cleared. A test that plays a session must close() it
 // before the test ends: the driver's hooks must come off before vitest restores the mocks under them.
 
@@ -103,6 +104,9 @@ export class Session {
     }
     this.driver?.dispose();
     vi.restoreAllMocks();
+    // vitest keeps every spy ever made, with its calls and implementation, and restoring doesn't drop
+    // them. They hold each run's GameManager and the Pokémon in their call arguments: reset them all.
+    vi.resetAllMocks();
     clearInterval(PromptHandler.runInterval);
     PromptHandler.runInterval = undefined;
     this.game = null;

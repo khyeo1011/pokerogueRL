@@ -30,8 +30,8 @@ HYPERPARAMS = {
 }
 
 
-def make_env(port: int, stride: int):
-    return lambda: PokeRogueEnv(port=port, stride=stride)
+def make_env(port: int, stride: int, step_timeout: float):
+    return lambda: PokeRogueEnv(port=port, stride=stride, step_timeout=step_timeout)
 
 
 class EpisodeLog(BaseCallback):
@@ -65,6 +65,27 @@ class EpisodeLog(BaseCallback):
         self.file.close()
 
 
+class BridgeRestarts(BaseCallback):
+    """Restarts every bridge at once, each time the envs have played `runs` runs each.
+
+    A bridge's heap grows with the runs it plays. Envs step together, so a bridge restarting (~5 s)
+    stalls all of them: restarting all at once makes the restarts overlap. Each env's episode in
+    progress ends as truncated ("bridge_restart").
+    """
+
+    def __init__(self, runs: int):
+        super().__init__()
+        self.runs = runs
+        self.episodes = 0
+
+    def _on_step(self) -> bool:
+        before = self.episodes // (self.runs * self.training_env.num_envs)
+        self.episodes += int(np.sum(self.locals["dones"]))
+        if self.episodes // (self.runs * self.training_env.num_envs) > before:
+            self.training_env.env_method("restart_bridge")
+        return True
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--num-envs", type=int, default=4)
@@ -74,6 +95,10 @@ def main() -> None:
     parser.add_argument("--seed", type=int, default=0, help="env i plays train-(seed+i), train-(seed+i+N), ...")
     parser.add_argument("--checkpoint-every", type=int, default=100_000, help="steps between checkpoints")
     parser.add_argument("--resume", type=Path, help="model.zip or checkpoint to continue from")
+    parser.add_argument("--step-timeout", type=float, default=60.0,
+                        help="seconds without an answer before a bridge counts as lost (above its 15 s phaseTimeout)")
+    parser.add_argument("--bridge-runs", type=int, default=1000,
+                        help="restart all bridges together after this many runs per env (0: never)")
     parser.add_argument("--n-steps", type=int, help=f"steps per env per update ({HYPERPARAMS['n_steps']})")
     parser.add_argument("--batch-size", type=int, help=f"({HYPERPARAMS['batch_size']})")
     parser.add_argument("--lr", dest="learning_rate", type=float, help=f"({HYPERPARAMS['learning_rate']})")
@@ -86,7 +111,7 @@ def main() -> None:
 
     given = {k: getattr(args, k) for k in HYPERPARAMS if getattr(args, k) is not None}
     n = args.num_envs
-    env = VecMonitor(SubprocVecEnv([make_env(args.base_port + i, n) for i in range(n)]))
+    env = VecMonitor(SubprocVecEnv([make_env(args.base_port + i, n, args.step_timeout) for i in range(n)]))
     if args.resume:
         # load() seeds the envs from `seed`: their first resets get seed+i.
         model = MaskablePPO.load(args.resume, env=env, seed=args.seed, tensorboard_log=str(run_dir), **given)
@@ -108,6 +133,8 @@ def main() -> None:
         CheckpointCallback(max(args.checkpoint_every // n, 1), str(run_dir / "checkpoints"), "model"),
         EpisodeLog(run_dir / "episodes.csv"),
     ]
+    if args.bridge_runs > 0:
+        callbacks.append(BridgeRestarts(args.bridge_runs))
     model.learn(args.timesteps, callback=callbacks, tb_log_name="tb", reset_num_timesteps=not args.resume)
     model.save(run_dir / "model")
     env.close()

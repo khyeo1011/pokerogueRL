@@ -15,7 +15,10 @@
 //     aimed at it throws. That happens after fleeing a double battle, when a trap's damage animation at
 //     turn end targets an enemy the flee destroyed (`CommonBattleAnim.play`, "reading 'setPosition'").
 //     It also keeps every destroyed Pokémon and battle info reachable from the scene, which the harness
-//     reuses for every GameManager. restoreRealGame() makes the mock containers drop destroyed children.
+//     reuses for every GameManager. restoreRealGame() makes the mock containers drop destroyed children,
+//     including a MockSprite whose Phaser sprite is destroyed: MockSprite only wraps one, so it isn't a
+//     Phaser object itself, and the field kept every destroyed one (~20 per wave played). The other mocks'
+//     destroy() does nothing a container can hear, so each is wrapped to leave the containers it is in.
 //   - Mock objects and sprites pile up: the mock texture manager keeps every object it creates in a list
 //     nothing reads, and the Tera sparkle handler only forgets destroyed sprites on a tween repeat, which
 //     the mock tweens never fire. Each mock sprite wraps a real Phaser sprite, which listens on the
@@ -23,6 +26,16 @@
 //     of listeners grew by ~1,000 per run, and every sprite destroyed searches it, so a process got slower
 //     with each run until, after ~100 runs, a run took minutes. restoreRealGame() empties all three (the
 //     listener only stops a sprite whose animation is removed from the manager, which never happens).
+//     The same sprites wait in the scene's update list, which only the scene's update loop drains, and
+//     that never runs here. Adding and removing a sprite searches the list, so restoreRealGame() empties
+//     it too.
+//   - More piles up per run: the party screen's icon animator keeps every icon it ever animated (nothing
+//     calls its removeAll()), and a Phaser timer with no callback is never removed (Clock.update only
+//     removes one that has dispatched, and only a callback dispatches). MockClock updates every timer
+//     each millisecond. restoreRealGame() clears the icons and drops those timers.
+//   - Each GameManager's ReloadHelper spies on its GameData, and vitest keeps every spy (with what it was
+//     spying on) for the whole test. restoreRealGame() empties the last run's GameData, which only that
+//     spy still holds, of its per-species tables.
 //
 // One upstream error is dropped instead of undone: resetSummonData() starts a Transform-reverting
 // loadAssets() that nothing awaits, and leaveField(..., destroy) destroys the Pokémon right after (a
@@ -83,10 +96,13 @@ import { DamageAnimPhase } from "#phases/damage-anim-phase";
 import { PokemonPhase } from "#phases/pokemon-phase";
 import { ResetStatusPhase } from "#phases/reset-status-phase";
 import { SelectStarterPhase } from "#phases/select-starter-phase";
+import type { GameData } from "#system/game-data";
 import type { GameManager } from "#test/framework/game-manager";
 import { MockContainer } from "#test/mocks/mocks-container/mock-container";
+import { MockSprite } from "#test/mocks/mocks-container/mock-sprite";
 import { generateStarters } from "#test/utils/game-manager-utils";
 import type { PhaseString } from "#types/phase-types";
+import type { PokemonIconAnimHelper } from "#ui/pokemon-icon-anim-helper";
 import Phaser from "phaser";
 import { vi } from "vitest";
 
@@ -102,6 +118,9 @@ const DESTROYED_RESET = Symbol("skipsDestroyedReset");
 const OFF_FIELD_ANIM = Symbol("skipsOffFieldDamageAnim");
 /** Marks PlayerPokemon.prototype as patched by countHeldAsideParty(), once per process too. */
 const HELD_ASIDE = Symbol("countsHeldAsideParty");
+
+/** The GameData of the last run, emptied once the next run has its own. */
+let lastGameData: GameData | null = null;
 
 /** Undo the game changes made by GameManager's constructor. Call after each `new GameManager()`. */
 export function restoreRealGame(): void {
@@ -122,6 +141,25 @@ export function restoreRealGame(): void {
   (globalScene.textures as unknown as { list: unknown[] }).list.length = 0;
   globalScene["spriteTeraSparkleHandler"].removeAll();
   globalScene.anims.removeAllListeners(Phaser.Animations.Events.REMOVE_ANIMATION);
+  const updateList = globalScene.sys.updateList as unknown as {
+    _pending: unknown[];
+    _active: unknown[];
+    _destroy: unknown[];
+    _toProcess: number;
+  };
+  updateList._pending.length = 0;
+  updateList._active.length = 0;
+  updateList._destroy.length = 0;
+  updateList._toProcess = 0;
+  for (const handler of globalScene.ui.handlers) {
+    (handler as { iconAnimHandler?: PokemonIconAnimHelper })["iconAnimHandler"]?.removeAll();
+  }
+  const clock = globalScene.time as unknown as { _active: Phaser.Time.TimerEvent[] };
+  clock._active = clock._active.filter(event => event.callback != null);
+  if (lastGameData != null && lastGameData !== globalScene.gameData) {
+    Object.assign(lastGameData, { dexData: {}, defaultDexData: null, starterData: {} });
+  }
+  lastGameData = globalScene.gameData;
   if (!(MOCK_ADD in MockContainer.prototype)) {
     dropDestroyedChildren();
   }
@@ -142,14 +180,18 @@ export function restoreRealGame(): void {
   }
 }
 
-/** Make MockContainer remove a (real Phaser) child when the child is destroyed, like Container.addHandler. */
+/** Make MockContainer remove a (real Phaser or MockSprite) child when the child is destroyed, like Container.addHandler. */
 function dropDestroyedChildren(): void {
   const proto = MockContainer.prototype as MockContainer & { [MOCK_ADD]?: true };
   const { add, addAt } = proto;
   const listen = (container: MockContainer, obj: unknown) => {
     for (const child of Array.isArray(obj) ? obj : [obj]) {
-      if (child instanceof Phaser.GameObjects.GameObject) {
-        child.once(Phaser.GameObjects.Events.DESTROY, () => container.remove(child as any));
+      // A MockSprite's destroy() destroys the Phaser sprite it wraps.
+      const target = child instanceof MockSprite ? child["phaserSprite"] : child;
+      if (target instanceof Phaser.GameObjects.GameObject) {
+        target.once(Phaser.GameObjects.Events.DESTROY, () => container.remove(child as any));
+      } else if (typeof child?.destroy === "function") {
+        (child[PARENTS] ?? leaveParentsOnDestroy(child)).add(container);
       }
     }
   };
@@ -162,6 +204,24 @@ function dropDestroyedChildren(): void {
     return addAt.call(this, obj, index);
   };
   proto[MOCK_ADD] = true;
+}
+
+/** The containers a mock object is in. */
+const PARENTS = Symbol("parents");
+
+/** Make a mock object's destroy() remove it from the containers it is in. Returns that set of containers. */
+function leaveParentsOnDestroy(child: { destroy: (...args: unknown[]) => unknown; [PARENTS]?: Set<MockContainer> }) {
+  const parents = new Set<MockContainer>();
+  const { destroy } = child;
+  child[PARENTS] = parents;
+  child.destroy = function (this: typeof child, ...args) {
+    for (const container of parents) {
+      container.remove(this as any);
+    }
+    parents.clear();
+    return destroy.apply(this, args);
+  };
+  return parents;
 }
 
 /** Make Pokemon.loadAssets drop its error if the Pokémon was destroyed (scene unset) before the load finished. */

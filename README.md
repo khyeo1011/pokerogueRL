@@ -10,7 +10,7 @@ train.py ── SubprocVecEnv ──┬── PokeRogueEnv ──TCP:7700── 
                             └── ...
 ```
 
-> **Status:** the bridge serves the real game (`bridge/server.ts`, `bridge/session.ts`): the agent answers battle decisions (moves, targets, switches) and the greedy baseline answers the rest. Each episode is a run with a new random team. The reward is +1 per wave cleared plus HP shaping that cancels out over a run (`bridge/reward.ts`), so an episode's return is the waves it cleared. `train.py` trains MaskablePPO: the observation's ID slots (species, moves, items...) go through learned embeddings, then 2×256 policy and value MLPs (`src/pokerogue_rl/network.py`). Recovering from a bridge crash is next (#20).
+> **Status:** the bridge serves the real game (`bridge/server.ts`, `bridge/session.ts`): the agent answers battle decisions (moves, targets, switches) and the greedy baseline answers the rest. Each episode is a run with a new random team. The reward is +1 per wave cleared plus HP shaping that cancels out over a run (`bridge/reward.ts`), so an episode's return is the waves it cleared. `train.py` trains MaskablePPO: the observation's ID slots (species, moves, items...) go through learned embeddings, then 2×256 policy and value MLPs (`src/pokerogue_rl/network.py`). A bridge that dies or hangs ends its episode as truncated, and training goes on once it restarts.
 
 ## Requirements
 
@@ -37,6 +37,8 @@ In one terminal, start N bridge processes on ports `7700 .. 7700+N-1` (each is t
 scripts/start_server.sh 8
 ```
 
+`start_server.sh` starts a bridge again whenever it exits. A bridge's heap grows by ~0.3 MB per run, so `train.py` restarts all bridges together every `--bridge-runs` runs per env (default 1,000): the restarts overlap in one ~9 s stall, and each env's episode in progress ends as truncated (`bridge_restart`). A bridge also exits after `BRIDGE_MAX_RUNS` runs (default 2,000; `0` never), as a backstop for clients other than `train.py`. Ctrl-C stops all bridges. Don't edit `bridge/` while a long run trains: a restarting bridge compiles it from disk.
+
 In another terminal, train with the same N:
 
 ```bash
@@ -56,6 +58,8 @@ Set `BASE_PORT` (in both terminals) to use a different port range. `scripts/trai
 | `--ent-coef` | 0.01 | Entropy bonus |
 | `--checkpoint-every` | 100,000 | Agent steps between checkpoints |
 | `--resume` | | A `model.zip` or checkpoint to continue from |
+| `--step-timeout` | 60 | Seconds a bridge may take to answer before it counts as lost (above the driver's 15 s `phaseTimeout`) |
+| `--bridge-runs` | 1,000 | Restart all bridges together after this many runs per env (`0`: never) |
 
 Each run writes to `runs/<timestamp>/`:
 
@@ -66,6 +70,8 @@ Each run writes to `runs/<timestamp>/`:
 | `checkpoints/model_<steps>_steps.zip` | Checkpoints |
 | `episodes.csv` | One row per finished episode: timestep, env, seed, waves_cleared, outcome, reason |
 | `tb_1/` | TensorBoard logs (`uv run tensorboard --logdir runs`): PPO stats, `rollout/ep_rew_mean` (= waves cleared), `waves/mean_100`, `waves/best` |
+
+An episode whose bridge is lost mid-run ends as truncated (the last observation, reward 0) with reason `bridge_lost` (the connection closed: the bridge died), `bridge_timeout` (no answer within `--step-timeout`) or `bridge_restart` (`--bridge-runs`), and `waves_cleared` from the last wave it saw. It is a row of `episodes.csv` like any other, and the env logs a warning for a lost bridge. The next reset reconnects, waiting up to 120 s for the bridge to come back. A bridge whose client leaves during a request exits, so a hung one restarts too.
 
 `--resume` starts a new run dir and keeps the model's timestep count, so TensorBoard shows both runs on one axis. Hyperparameters not given on the command line come from the model. Pass a new `--seed` to play runs the first one hasn't.
 
@@ -95,9 +101,12 @@ states (and game bugs) the default policy can't. A truncated run's record also h
 
 One bridge process plays the real game at about 170 env steps (decisions) per second, boot included:
 ~7,500 games per hour of today's short runs. Speed per process holds up to 16 processes on a 16-core
-machine, so 8 processes give ~1,340 env steps/s, ~4.8 M per hour, before policy and TCP costs. A
-process slows down as it plays more waves (half speed after ~5,000), so restart long-lived ones. See
+machine, so 8 processes give ~1,340 env steps/s, ~4.8 M per hour, before policy and TCP costs. See
 `notes/2026-10-17-throughput.md`.
+
+Through the env, 16 bridges take ~1,320 agent steps/s on random actions, and training on them runs at
+~1,080 steps/s, the same after 500 runs per bridge as at the start. (A bridge used to slow down with
+every wave it played: 4× slower after ~5,000. `notes/2026-11-30-bridge-recovery.md` has why.)
 
 ## Layout
 

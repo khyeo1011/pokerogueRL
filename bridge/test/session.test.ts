@@ -5,8 +5,10 @@
 
 import { connect } from "node:net";
 import type { AddressInfo } from "node:net";
+import { globalScene } from "#app/global-scene";
+import { MockSprite } from "#test/mocks/mocks-container/mock-sprite";
 import Phaser from "phaser";
-import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { N_ACTIONS, OBS_DIM, STAGE_KINDS } from "../encoding";
 import { potential, SHAPING } from "../reward";
 import { serve } from "../server";
@@ -78,6 +80,42 @@ describe("session", () => {
     }
     traces.set(seed, trace);
   });
+
+  // Each of these grew with every wave a process played, and slowed it down (searching the lists).
+  it("leaves no sprites, timers, spy calls or game data of a run behind", { timeout: 300_000 }, async () => {
+    // Earlier test files in this worker may have left destroyed sprites on the field: their tests boot
+    // through the harness, before restoreRealGame() first makes the field drop them.
+    const onField = new Set(globalScene.field.list);
+    await play("srv-a");
+    const scene = globalScene;
+    const updateList = scene.sys.updateList as unknown as { _pending: unknown[] };
+    const pending = [...updateList._pending];
+    const activeTimers = () => (scene.time as unknown as { _active: Phaser.Time.TimerEvent[] })._active;
+    const idleTimers = activeTimers().filter(timer => timer.callback == null);
+    const icons = scene.ui.handlers.flatMap(h => [...(h["iconAnimHandler"]?.["icons"].keys() ?? [])]);
+    const gameData = scene.gameData;
+    // One of the GameManager's spies. Their calls and implementations hold the run's Pokémon and GameManager.
+    const spy = vi.spyOn(scene.ui, "shouldSkipDialogue");
+    scene.ui.shouldSkipDialogue("dialogue");
+    expect([pending.length, idleTimers.length, icons.length, spy.mock.calls.length]).not.toContain(0);
+    const destroyed = scene.field.list.filter(
+      c => !onField.has(c) && c instanceof MockSprite && c["phaserSprite"].scene == null,
+    );
+    expect(destroyed).toEqual([]);
+    const text = scene.add.text(0, 0, "x");
+    scene.fieldUI.add(text);
+    text.destroy();
+    expect(scene.fieldUI.list).not.toContain(text);
+
+    session.close();
+    expect(spy.mock.calls).toEqual([]);
+    await session.reset("srv-b");
+    expect(updateList._pending.filter(sprite => pending.includes(sprite))).toEqual([]);
+    expect(idleTimers.filter(timer => activeTimers().includes(timer))).toEqual([]);
+    const iconsNow = scene.ui.handlers.flatMap(h => [...(h["iconAnimHandler"]?.["icons"].keys() ?? [])]);
+    expect(iconsNow.filter(icon => icons.includes(icon))).toEqual([]);
+    expect(gameData.dexData).toEqual({});
+  });
 });
 
 describe("server", () => {
@@ -140,5 +178,85 @@ describe("server", () => {
       server.close();
       session.close();
     }
+  });
+
+  it("errors when a client leaves before its answer, so the process restarts", async () => {
+    // A reset that runs until the test lets it finish, like a step that hangs.
+    let finish = () => {};
+    const session = { reset: () => new Promise(resolve => (finish = () => resolve({ obs: [], mask: [] }))) };
+    const server = serve(0, session as unknown as Session);
+    await new Promise(resolve => server.once("listening", resolve));
+    const port = (server.address() as AddressInfo).port;
+    const errored = new Promise<Error>(resolve => server.once("error", resolve));
+    const leave = (request?: object) =>
+      new Promise<void>(resolve => {
+        const socket = connect(port, "127.0.0.1", () => {
+          if (request != null) {
+            socket.write(`${JSON.stringify(request)}\n`);
+          }
+          // Give the server time to read the request before the client leaves.
+          setTimeout(() => socket.destroy(), 50);
+        });
+        socket.on("close", () => resolve());
+      });
+    const within = (ms: number) => new Promise(resolve => setTimeout(() => resolve("none"), ms));
+
+    try {
+      await leave();
+      expect(await Promise.race([errored, within(200)])).toBe("none");
+      await leave({ cmd: "reset", seed: "hang" });
+      expect(await Promise.race([errored, within(2000)])).toMatchObject({ message: /while a request was running/ });
+    } finally {
+      finish();
+      server.close();
+    }
+  });
+
+  it("stops after maxRuns runs, answering nothing more", async () => {
+    // Every step ends the run.
+    let resets = 0;
+    const result = { obs: new Array(OBS_DIM).fill(0), mask: new Array(N_ACTIONS).fill(false), info: { wave: 1 } };
+    const session = {
+      reset: async () => {
+        resets++;
+        return result;
+      },
+      step: async () => ({ ...result, reward: 0, terminated: true, truncated: false }),
+    };
+    const server = serve(0, session as unknown as Session, 2);
+    await new Promise(resolve => server.once("listening", resolve));
+    const stopped = new Promise(resolve => server.once("stop", resolve));
+    const errored = new Promise(resolve => server.once("error", resolve));
+    const socket = connect((server.address() as AddressInfo).port, "127.0.0.1");
+    const closed = new Promise(resolve => socket.on("close", resolve));
+    let answers = 0;
+    socket.setEncoding("utf8");
+    socket.on("data", chunk => (answers += chunk.split("\n").length - 1));
+    const run = `${JSON.stringify({ cmd: "reset", seed: "x" })}\n${JSON.stringify({ cmd: "step", action: 0 })}\n`;
+
+    socket.write(run + run + run);
+    await stopped;
+    await closed;
+    expect(answers).toBe(4);
+    expect(resets).toBe(2);
+    expect(server.listening).toBe(false);
+    expect(await Promise.race([errored, new Promise(resolve => setTimeout(() => resolve("none"), 200))])).toBe("none");
+  });
+
+  it("stops after answering a restart", async () => {
+    const server = serve(0, {} as Session);
+    await new Promise(resolve => server.once("listening", resolve));
+    const stopped = new Promise(resolve => server.once("stop", resolve));
+    const socket = connect((server.address() as AddressInfo).port, "127.0.0.1");
+    let received = "";
+    socket.setEncoding("utf8");
+    socket.on("data", chunk => (received += chunk));
+    const closed = new Promise(resolve => socket.on("close", resolve));
+
+    socket.write(`${JSON.stringify({ cmd: "restart" })}\n${JSON.stringify({ cmd: "jump" })}\n`);
+    await stopped;
+    await closed;
+    expect(received).toBe(`${JSON.stringify({ restarting: true })}\n`);
+    expect(server.listening).toBe(false);
   });
 });
