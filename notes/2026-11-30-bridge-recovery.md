@@ -142,6 +142,19 @@ other than `train.py`.
 
 1,321 steps/s over 592,816 steps. Each bridge's worker ended at ~745 MB RSS.
 
+**By number of envs** (2026-12-01), 100 runs per bridge, fresh bridges, with
+`uv run python -m pokerogue_rl.probe --num-envs N --runs 100 --window 25`:
+
+| N | Steps/s, runs 0–25 | runs 75–100 | Overall | Per env |
+|---|---|---|---|---|
+| 4 | 470 | 524 | 502 (24,332 steps in 48 s) | ~130 |
+| 8 | 722 | 827 | 779 (49,424 steps in 63 s) | ~100 |
+| 16 | 1,237 (runs 0–50) | 1,318–1,346 (runs 100–600) | 1,321 | ~83 |
+
+Each doubling of N gives ~1.6× the steps/s, not 2×. This wasn't profiled. Likely causes: the envs step
+in lockstep, so each step waits for the slowest env, and the 16 cores also run each bridge's vitest main process and each env's SubprocVecEnv
+worker. Every run ended in defeat; no bridge was lost or timed out.
+
 **Training**, `scripts/train.sh 16 --timesteps 500000 --seed 0` (`runs/20261130-162133`, not committed):
 
 | Steps | Old run: s per update (16,384 steps) | steps/s | This run: s per update | steps/s |
