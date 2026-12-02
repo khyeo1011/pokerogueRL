@@ -30,8 +30,8 @@ HYPERPARAMS = {
 }
 
 
-def make_env(port: int, stride: int, step_timeout: float):
-    return lambda: PokeRogueEnv(port=port, stride=stride, step_timeout=step_timeout)
+def make_env(port: int, stride: int, step_timeout: float, prefix: str = "train"):
+    return lambda: PokeRogueEnv(port=port, stride=stride, step_timeout=step_timeout, prefix=prefix)
 
 
 class EpisodeLog(BaseCallback):
