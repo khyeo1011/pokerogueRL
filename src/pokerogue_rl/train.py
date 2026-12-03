@@ -24,9 +24,10 @@ from pokerogue_rl.network import policy_kwargs
 HYPERPARAMS = {
     "n_steps": 1024,
     "batch_size": 512,
-    "learning_rate": 3e-4,
+    "learning_rate": 3e-5,  # notes/2026-12-02-ppo-sweep.md
     "gamma": 0.999,
     "ent_coef": 0.01,
+    "target_kl": None,
 }
 
 
@@ -104,6 +105,8 @@ def main() -> None:
     parser.add_argument("--lr", dest="learning_rate", type=float, help=f"({HYPERPARAMS['learning_rate']})")
     parser.add_argument("--gamma", type=float, help=f"({HYPERPARAMS['gamma']})")
     parser.add_argument("--ent-coef", type=float, help=f"({HYPERPARAMS['ent_coef']})")
+    parser.add_argument("--target-kl", type=float,
+                        help="stop an update's epochs once the approximate KL passes 1.5x this (none)")
     args = parser.parse_args()
 
     run_dir = args.runs_dir / datetime.now().strftime("%Y%m%d-%H%M%S")
