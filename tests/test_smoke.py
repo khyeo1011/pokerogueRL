@@ -81,11 +81,12 @@ def test_train_writes_model_checkpoints_and_logs(run_dir):
 
 def test_resume_keeps_the_timestep_count(bridge_port, run_dir, tmp_path):
     resumed = train(bridge_port, tmp_path, "--resume", str(run_dir / "model.zip"), "--timesteps", "64",
-                    "--lr", "1e-4")
+                    "--lr", "1e-4", "--target-kl", "0.02")
     model = MaskablePPO.load(resumed / "model.zip")
     assert model.num_timesteps == 192
-    assert model.learning_rate == 1e-4 and model.n_steps == 32
-    assert json.loads((resumed / "args.json").read_text())["resume"] == str(run_dir / "model.zip")
+    assert model.learning_rate == 1e-4 and model.target_kl == 0.02 and model.n_steps == 32
+    args = json.loads((resumed / "args.json").read_text())
+    assert args["resume"] == str(run_dir / "model.zip") and args["target_kl"] == 0.02
 
 
 def test_saved_policy_never_picks_a_masked_action(bridge_port, run_dir):

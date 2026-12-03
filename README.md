@@ -53,9 +53,10 @@ Set `BASE_PORT` (in both terminals) to use a different port range. `scripts/trai
 | `--seed` | 0 | Seeds the model and the runs: env i plays `train-(seed+i)`, `train-(seed+i+N)`, ... |
 | `--n-steps` | 1024 | Steps per env per PPO update |
 | `--batch-size` | 512 | PPO minibatch size |
-| `--lr` | 3e-4 | Learning rate |
+| `--lr` | 3e-5 | Learning rate (see `notes/2026-12-02-ppo-sweep.md`) |
 | `--gamma` | 0.999 | Discount: runs are long and the reward is +1 per wave |
 | `--ent-coef` | 0.01 | Entropy bonus |
+| `--target-kl` | none | Stop an update's epochs early once the approximate KL passes 1.5× this |
 | `--checkpoint-every` | 100,000 | Agent steps between checkpoints |
 | `--resume` | | A `model.zip` or checkpoint to continue from |
 | `--step-timeout` | 60 | Seconds a bridge may take to answer before it counts as lost (above the driver's 15 s `phaseTimeout`) |
