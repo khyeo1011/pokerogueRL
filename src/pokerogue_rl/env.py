@@ -1,7 +1,8 @@
 """Gymnasium environment backed by one bridge process (see bridge/server.ts).
 
-Each episode is a run of the real game with a new random team, seeded "train-<n>": the
-first reset takes n from its seed (or from the env's RNG), and each later reset adds `stride`.
+Each episode is a run of the real game with a new random team, seeded "<prefix>-<n>" ("train-<n>" by
+default; evaluate.py plays "eval-<n>"): the first reset takes n from its seed (or from the env's RNG),
+and each later reset adds `stride`.
 N envs with stride N and seeds s, s+1, ..., s+N-1 never play the same run. `info` carries the
 run's seed. `action_masks()` returns the legal actions of the last observation, for MaskablePPO.
 
@@ -60,6 +61,7 @@ class PokeRogueEnv(gym.Env):
         connect_timeout: float = 120.0,
         stride: int = 1,
         step_timeout: float = 60.0,
+        prefix: str = "train",
     ):
         self.observation_space = spaces.Box(-np.inf, np.inf, (OBS_DIM,), np.float32)
         self.action_space = spaces.Discrete(N_ACTIONS)
@@ -73,6 +75,7 @@ class PokeRogueEnv(gym.Env):
         self._restarted = False
         self._mask = np.zeros(N_ACTIONS, bool)
         self._stride = stride
+        self._prefix = prefix
         self._run: int | None = None
         self._seed: str | None = None
         # The last observation and wave, for an episode cut short by a lost bridge.
@@ -121,7 +124,7 @@ class PokeRogueEnv(gym.Env):
             self._run = seed
         elif self._run is None:
             self._run = int(self.np_random.integers(2**31))
-        self._seed = f"train-{self._run}"
+        self._seed = f"{self._prefix}-{self._run}"
         # After a restart, a connection can still be accepted (and then reset) until the old bridge has
         # closed its listening socket.
         restarted, self._restarted = self._restarted, False

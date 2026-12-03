@@ -2,7 +2,7 @@
 
 CI runs pytest without the pokerogue submodule, so the Python side is tested against this.
 The mask allows actions 0-3, but any action is accepted (gymnasium's check_env ignores
-masks); action 0 earns reward. An episode ends (truncated) after EPISODE_LEN steps, or
+masks); action 0 earns reward. An episode ends (truncated) after `server.episode_len` steps, or
 terminates if action 3 is taken. Each connection plays its own episodes.
 
 Set `server.fault` to "die" or "hang" to make the next step get no answer: "die" closes the
@@ -27,6 +27,7 @@ class Server(socketserver.ThreadingTCPServer):
     allow_reuse_address = True
     daemon_threads = True
     fault: str | None = None
+    episode_len = EPISODE_LEN
     restarts = 0
 
 
@@ -56,7 +57,7 @@ class Handler(socketserver.StreamRequestHandler):
             else:
                 t += 1
                 terminated = msg["action"] == 3
-                truncated = not terminated and t >= EPISODE_LEN
+                truncated = not terminated and t >= self.server.episode_len
                 info = {"wave": 1 + t // 5}
                 if terminated or truncated:
                     info |= {"outcome": "defeat" if terminated else "truncated"}

@@ -77,6 +77,21 @@ An episode whose bridge is lost mid-run ends as truncated (the last observation,
 
 The observation's ID slots and vocabulary sizes are in `src/pokerogue_rl/obs_spec.json`, which `bridge/test/encoding.test.ts` writes from `bridge/encoding.ts`. That test fails when the file is stale; `scripts/test_bridge.sh encoding -u` rewrites it.
 
+## Evaluation
+
+Score a model or checkpoint on held-out runs, with the bridges running (same N):
+
+```bash
+uv run pokerogue-eval runs/<run>/model.zip --num-envs 8
+```
+
+Its deterministic policy plays `eval-0 .. eval-999` once each (`--episodes` for more; training never plays
+`eval-*` seeds), and the result is compared per seed with the greedy bot's wave on the same seeds
+(`notes/2026-10-19-greedy-baseline/waves.csv`): the mean wave with its 95% CI, and the paired difference.
+`wave` is the wave a run ended on, the baseline's unit (`waves_cleared`, which training logs, is one less on
+a defeat). One row per seed goes to `<model>_eval-<episodes>.csv` next to the model. 1,000 seeds take about
+a minute on 16 bridges. The official comparison is `--episodes 10000` (greedy: 25.05).
+
 ## Batch runs
 
 Play many runs of the real game (random starter teams, the scripted default policy, mystery encounters
@@ -119,6 +134,7 @@ every wave it played: 4× slower after ~5,000. `notes/2026-11-30-bridge-recovery
 | `bridge/serve/` | The server's vitest entry point (`scripts/start_server.sh`) |
 | `src/pokerogue_rl/env.py` | Gymnasium env (client for one bridge) |
 | `src/pokerogue_rl/train.py` | Training entry point (`pokerogue-train`) |
+| `src/pokerogue_rl/evaluate.py` | Evaluation on held-out seeds against the greedy baseline (`pokerogue-eval`) |
 | `src/pokerogue_rl/network.py` | Features extractor: embeds the ID slots listed in `obs_spec.json` |
 | `src/pokerogue_rl/games.py` | Launches batch runs in parallel and summarizes them |
 | `scripts/` | `setup.sh`, `start_server.sh`, `train.sh`, `test_bridge.sh`, `run_games.sh`, `replay_runs.sh` |
