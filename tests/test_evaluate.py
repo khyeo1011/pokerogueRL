@@ -10,7 +10,7 @@ from sb3_contrib import MaskablePPO
 from stable_baselines3.common.vec_env import DummyVecEnv
 
 from pokerogue_rl.env import PokeRogueEnv
-from pokerogue_rl.evaluate import play, summary
+from pokerogue_rl.evaluate import play, progress, summary
 from pokerogue_rl.network import policy_kwargs
 
 
@@ -70,6 +70,23 @@ def test_summary_compares_per_seed_with_greedy():
     assert lines[3].endswith("agent ahead on 1 seeds, level on 1, behind on 1")
 
 
+def test_progress_reports_the_first_model_that_won():
+    def rows(*runs):
+        return [{"seed": f"eval-{i}", "wave": w, "outcome": o} for i, (w, o) in enumerate(runs)]
+
+    baseline = {"eval-0": 10, "eval-1": 20}
+    lines = progress([
+        ("a.zip", 100, rows((5, "defeat"), (7, "defeat"))),
+        ("b.zip", 200, rows((200, "victory"), (8, "defeat"))),
+        ("c.zip", 300, rows((200, "victory"), (200, "victory"))),
+    ], baseline)
+    assert len(lines) == 5
+    assert lines[1].split()[:5] == ["100", "6.00", "±", "1.96", "0"]
+    assert lines[2].split()[4] == "1" and lines[2].endswith("b.zip")
+    assert lines[-1] == "first model with a win: b.zip (200 steps), 1 of 2 runs won"
+    assert progress([("a.zip", 100, rows((5, "defeat"), (7, "defeat")))], baseline)[-1] == "no model won a run"
+
+
 def test_cli_writes_a_row_per_seed(bridge_port, model_path, tmp_path):
     baseline = tmp_path / "waves.csv"
     baseline.write_text("seed,wave\neval-0,3\neval-1,4\neval-2,5\n")
@@ -82,3 +99,22 @@ def test_cli_writes_a_row_per_seed(bridge_port, model_path, tmp_path):
         rows = list(csv.DictReader(f))
     assert [r["seed"] for r in rows] == ["eval-0", "eval-1", "eval-2"]
     assert "greedy: mean wave 4.00 on the same 3 seeds" in out
+
+
+def test_cli_scores_models_in_order_of_steps(bridge_port, model_path, tmp_path):
+    later = tmp_path / "later.zip"
+    model = MaskablePPO.load(model_path)
+    model.num_timesteps = 500
+    model.save(later)
+    baseline = tmp_path / "waves.csv"
+    baseline.write_text("seed,wave\neval-0,3\neval-1,4\n")
+    out = subprocess.run(
+        [sys.executable, "-m", "pokerogue_rl.evaluate", str(later), str(model_path), "--num-envs", "1",
+         "--base-port", str(bridge_port), "--episodes", "2", "--baseline", str(baseline)],
+        check=True, capture_output=True, text=True,
+    ).stdout
+    assert out.index(f"{model_path} (0 steps)") < out.index(f"{later} (500 steps)")
+    table = out[out.index("     steps"):].splitlines()
+    assert [line.split()[0] for line in table[1:3]] == ["0", "500"]
+    assert table[-1] == "no model won a run"
+    assert (tmp_path / "later_eval-2.csv").exists() and model_path.with_name("model_eval-2.csv").exists()

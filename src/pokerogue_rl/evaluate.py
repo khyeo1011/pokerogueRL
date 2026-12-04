@@ -6,7 +6,11 @@ comparison isolates battle play. `wave` is the wave a run ended on, the baseline
 what training logs, is one less on a defeat. Writes one row per seed to a CSV next to the model and prints
 a summary. Bridges must be running (scripts/start_server.sh N). Training never plays eval-* seeds.
 
+Given several models (a run's checkpoints), it scores each in order of training steps on the same envs,
+then prints one line per model and the first that won a run (issue #28).
+
     uv run pokerogue-eval runs/<run>/model.zip --num-envs 16
+    uv run pokerogue-eval runs/<run>/checkpoints/*.zip runs/<run>/model.zip --num-envs 16
 """
 
 import argparse
@@ -76,35 +80,60 @@ def summary(rows: list[dict], baseline: dict[str, int]) -> list[str]:
     return lines
 
 
+def progress(scored: list[tuple[str, int, list[dict]]], baseline: dict[str, int]) -> list[str]:
+    """One line per (name, training steps, rows), in the given order, and the first model that won a run."""
+    lines = [f"{'steps':>10}  {'mean wave':>13}  {'wins':>5}  {'agent - greedy':>15}  model"]
+    first_win = None
+    for name, steps, rows in scored:
+        waves = np.array([r["wave"] for r in rows])
+        wins = sum(r["outcome"] == "victory" for r in rows)
+        m, ci = mean_ci(waves)
+        d = np.array([r["wave"] - baseline[r["seed"]] for r in rows if r["seed"] in baseline])
+        vs = "{:+.2f} ± {:.2f}".format(*mean_ci(d)) if len(d) > 1 else ""
+        lines.append(f"{steps:>10}  {m:>6.2f} ± {ci:>4.2f}  {wins:>5}  {vs:>15}  {name}")
+        if wins and first_win is None:
+            first_win = f"first model with a win: {name} ({steps} steps), {wins} of {len(rows)} runs won"
+    lines.append(first_win or "no model won a run")
+    return lines
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("model", type=Path, help="model.zip or checkpoint")
+    parser.add_argument("models", type=Path, nargs="+", help="model.zip or checkpoints, scored in order of steps")
     parser.add_argument("--num-envs", type=int, default=4)
     parser.add_argument("--base-port", type=int, default=7700)
     parser.add_argument("--episodes", type=int, default=1000, help="play eval-0 .. eval-(episodes-1)")
     parser.add_argument("--step-timeout", type=float, default=60.0,
                         help="seconds without an answer before a bridge counts as lost (above its 15 s phaseTimeout)")
     parser.add_argument("--baseline", type=Path, default=BASELINE, help="the greedy bot's wave per seed")
-    parser.add_argument("--out", type=Path, help="per-seed CSV (default: <model>_eval-<episodes>.csv beside it)")
+    parser.add_argument("--out", type=Path,
+                        help="per-seed CSV, with one model only (default: <model>_eval-<episodes>.csv beside it)")
     args = parser.parse_args()
+    if args.out and len(args.models) > 1:
+        parser.error("--out takes one model")
 
-    model = MaskablePPO.load(args.model)
-    n = args.num_envs
-    env = SubprocVecEnv([make_env(args.base_port + i, n, args.step_timeout, "eval") for i in range(n)])
-    start = time.monotonic()
-    rows = play(model, env, args.episodes)
-    seconds = time.monotonic() - start
-    env.close()
-
-    out = args.out or args.model.with_name(f"{args.model.stem}_eval-{args.episodes}.csv")
-    with out.open("w", newline="") as f:
-        writer = csv.DictWriter(f, FIELDS)
-        writer.writeheader()
-        writer.writerows(rows)
     with args.baseline.open() as f:
         baseline = {r["seed"]: int(r["wave"]) for r in csv.DictReader(f)}
-    print(f"{len(rows)} runs in {seconds:.0f} s, written to {out}")
-    print("\n".join(summary(rows, baseline)))
+    models = sorted(((path, MaskablePPO.load(path)) for path in args.models), key=lambda pm: pm[1].num_timesteps)
+    n = args.num_envs
+    env = SubprocVecEnv([make_env(args.base_port + i, n, args.step_timeout, "eval") for i in range(n)])
+    scored = []
+    for path, model in models:
+        start = time.monotonic()
+        rows = play(model, env, args.episodes)
+        seconds = time.monotonic() - start
+        out = args.out or path.with_name(f"{path.stem}_eval-{args.episodes}.csv")
+        with out.open("w", newline="") as f:
+            writer = csv.DictWriter(f, FIELDS)
+            writer.writeheader()
+            writer.writerows(rows)
+        print(f"{path} ({model.num_timesteps} steps): {len(rows)} runs in {seconds:.0f} s, written to {out}")
+        print("\n".join(summary(rows, baseline)), flush=True)
+        scored.append((str(path), model.num_timesteps, rows))
+    env.close()
+    if len(scored) > 1:
+        print()
+        print("\n".join(progress(scored, baseline)))
 
 
 if __name__ == "__main__":

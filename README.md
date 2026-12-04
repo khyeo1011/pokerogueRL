@@ -53,7 +53,7 @@ Set `BASE_PORT` (in both terminals) to use a different port range. `scripts/trai
 | `--seed` | 0 | Seeds the model and the runs: env i plays `train-(seed+i)`, `train-(seed+i+N)`, ... |
 | `--n-steps` | 1024 | Steps per env per PPO update |
 | `--batch-size` | 512 | PPO minibatch size |
-| `--lr` | 3e-5 | Learning rate (see `notes/2026-12-02-ppo-sweep.md`) |
+| `--lr` | 1e-5 | Learning rate (see `notes/2026-12-02-ppo-sweep.md` and `notes/2026-12-03-lr-followup.md`) |
 | `--gamma` | 0.999 | Discount: runs are long and the reward is +1 per wave |
 | `--ent-coef` | 0.01 | Entropy bonus |
 | `--target-kl` | none | Stop an update's epochs early once the approximate KL passes 1.5× this |
@@ -92,6 +92,15 @@ Its deterministic policy plays `eval-0 .. eval-999` once each (`--episodes` for 
 `wave` is the wave a run ended on, the baseline's unit (`waves_cleared`, which training logs, is one less on
 a defeat). One row per seed goes to `<model>_eval-<episodes>.csv` next to the model. 1,000 seeds take about
 a minute on 16 bridges. The official comparison is `--episodes 10000` (greedy: 25.05).
+
+To see how a run improved, score all its checkpoints in one call:
+
+```bash
+uv run pokerogue-eval runs/<run>/checkpoints/*.zip runs/<run>/model.zip --num-envs 16
+```
+
+The models are scored in order of training steps, each with its own CSV and summary. A table follows,
+with one line per model (mean wave, wins, agent − greedy) and the first model that won a run.
 
 ## Batch runs
 
