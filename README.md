@@ -93,6 +93,15 @@ Its deterministic policy plays `eval-0 .. eval-999` once each (`--episodes` for 
 a defeat). One row per seed goes to `<model>_eval-<episodes>.csv` next to the model. 1,000 seeds take about
 a minute on 16 bridges. The official comparison is `--episodes 10000` (greedy: 25.05).
 
+To see how a run improved, score all its checkpoints in one call:
+
+```bash
+uv run pokerogue-eval runs/<run>/checkpoints/*.zip runs/<run>/model.zip --num-envs 16
+```
+
+The models are scored in order of training steps, each with its own CSV and summary. A table follows,
+with one line per model (mean wave, wins, agent − greedy) and the first model that won a run.
+
 ## Batch runs
 
 Play many runs of the real game (random starter teams, the scripted default policy, mystery encounters
