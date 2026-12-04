@@ -53,7 +53,7 @@ Set `BASE_PORT` (in both terminals) to use a different port range. `scripts/trai
 | `--seed` | 0 | Seeds the model and the runs: env i plays `train-(seed+i)`, `train-(seed+i+N)`, ... |
 | `--n-steps` | 1024 | Steps per env per PPO update |
 | `--batch-size` | 512 | PPO minibatch size |
-| `--lr` | 3e-5 | Learning rate (see `notes/2026-12-02-ppo-sweep.md`) |
+| `--lr` | 1e-5 | Learning rate (see `notes/2026-12-02-ppo-sweep.md` and `notes/2026-12-03-lr-followup.md`) |
 | `--gamma` | 0.999 | Discount: runs are long and the reward is +1 per wave |
 | `--ent-coef` | 0.01 | Entropy bonus |
 | `--target-kl` | none | Stop an update's epochs early once the approximate KL passes 1.5× this |

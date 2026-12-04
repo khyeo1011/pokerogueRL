@@ -24,7 +24,7 @@ from pokerogue_rl.network import policy_kwargs
 HYPERPARAMS = {
     "n_steps": 1024,
     "batch_size": 512,
-    "learning_rate": 3e-5,  # notes/2026-12-02-ppo-sweep.md
+    "learning_rate": 1e-5,  # notes/2026-12-02-ppo-sweep.md, notes/2026-12-03-lr-followup.md
     "gamma": 0.999,
     "ent_coef": 0.01,
     "target_kl": None,
