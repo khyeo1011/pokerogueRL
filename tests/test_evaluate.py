@@ -6,10 +6,11 @@ import sys
 
 import fake_bridge
 import pytest
+import torch
 from sb3_contrib import MaskablePPO
 from stable_baselines3.common.vec_env import DummyVecEnv
 
-from pokerogue_rl.env import PokeRogueEnv
+from pokerogue_rl.env import N_ACTIONS, PokeRogueEnv
 from pokerogue_rl.evaluate import play, progress, summary
 from pokerogue_rl.network import policy_kwargs
 
@@ -56,6 +57,20 @@ def test_play_samples_reproducibly_with_a_seed(bridge_port, model_path):
     one = DummyVecEnv([lambda: PokeRogueEnv(port=bridge_port, stride=1, prefix="eval")])
     assert play(model, one, 20, sample_seed=0) == rows
     one.close()
+
+
+def test_play_temperature_scales_the_logits(bridge_port, model_path):
+    model = MaskablePPO.load(model_path)
+    # The untrained policy ties its legal actions exactly; give them distinct logits, action 0 the highest.
+    with torch.no_grad():
+        model.policy.action_net.bias.copy_(-torch.arange(N_ACTIONS, dtype=torch.float32))
+    envs = DummyVecEnv([lambda: PokeRogueEnv(port=bridge_port, stride=2, prefix="eval")] * 2)
+    rows = play(model, envs, 20, sample_seed=0)
+    assert play(model, envs, 20, sample_seed=0, temperature=1.0) == rows
+    assert play(model, envs, 20, sample_seed=0, temperature=0.5) != rows
+    # Near 0 the sampled action is the argmax.
+    assert play(model, envs, 20, sample_seed=0, temperature=1e-6) == play(model, envs, 20)
+    envs.close()
 
 
 def test_play_waits_for_a_slow_env(bridge_port, model_path):
@@ -120,6 +135,13 @@ def test_cli_writes_a_row_per_seed(bridge_port, model_path, tmp_path):
         check=True, capture_output=True, text=True,
     )
     assert model_path.with_name("model_eval-3-stochastic.csv").exists()
+    subprocess.run(
+        [sys.executable, "-m", "pokerogue_rl.evaluate", str(model_path), "--num-envs", "1",
+         "--base-port", str(bridge_port), "--episodes", "3", "--baseline", str(baseline), "--stochastic",
+         "--temperature", "0.5"],
+        check=True, capture_output=True, text=True,
+    )
+    assert model_path.with_name("model_eval-3-stochastic-t0.5.csv").exists()
 
 
 def test_cli_scores_models_in_order_of_steps(bridge_port, model_path, tmp_path):
