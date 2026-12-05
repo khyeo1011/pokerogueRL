@@ -46,12 +46,16 @@ def test_play_covers_each_seed_once_and_is_deterministic(bridge_port, model_path
 def test_play_samples_reproducibly_with_a_seed(bridge_port, model_path):
     model = MaskablePPO.load(model_path)
     envs = DummyVecEnv([lambda: PokeRogueEnv(port=bridge_port, stride=2, prefix="eval")] * 2)
-    rows = play(model, envs, 6, sample_seed=0)
-    assert [r["seed"] for r in rows] == [f"eval-{i}" for i in range(6)]
-    assert play(model, envs, 6, sample_seed=0) == rows
-    assert play(model, envs, 6, sample_seed=1) != rows
-    assert play(model, envs, 6) != rows
+    rows = play(model, envs, 20, sample_seed=0)
+    assert [r["seed"] for r in rows] == [f"eval-{i}" for i in range(20)]
+    assert play(model, envs, 20, sample_seed=0) == rows
+    assert play(model, envs, 20, sample_seed=1) != rows
+    assert play(model, envs, 20) != rows
     envs.close()
+    # Each run samples from its own stream: one env playing all 20 seeds in turn plays them the same way.
+    one = DummyVecEnv([lambda: PokeRogueEnv(port=bridge_port, stride=1, prefix="eval")])
+    assert play(model, one, 20, sample_seed=0) == rows
+    one.close()
 
 
 def test_play_waits_for_a_slow_env(bridge_port, model_path):
