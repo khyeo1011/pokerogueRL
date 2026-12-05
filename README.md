@@ -93,7 +93,8 @@ Its deterministic policy plays `eval-0 .. eval-999` once each (`--episodes` for 
 a defeat). One row per seed goes to `<model>_eval-<episodes>.csv` next to the model. 1,000 seeds take about
 a minute on 16 bridges. The official comparison is `--episodes 10000` (greedy: 25.05).
 `--stochastic` samples the model's actions instead of taking the argmax (seeded per run, so a rerun reproduces it)
-and writes `<model>_eval-<episodes>-stochastic.csv`.
+and writes `<model>_eval-<episodes>-stochastic.csv`. `--temperature T` (with `--stochastic`) samples from the
+logits divided by T, closer to the argmax for T < 1, and writes `<model>_eval-<episodes>-stochastic-t<T>.csv`.
 
 To see how a run improved, score all its checkpoints in one call:
 

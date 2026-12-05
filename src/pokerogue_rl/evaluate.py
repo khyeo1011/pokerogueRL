@@ -10,7 +10,9 @@ Given several models (a run's checkpoints), it scores each in order of training 
 then prints one line per model and the first that won a run (issue #28).
 
 With --stochastic the model samples its actions instead of taking the argmax, from a generator per run seeded
-by the run's seed, so a rerun reproduces it; the CSV is <model>_eval-<episodes>-stochastic.csv.
+by the run's seed, so a rerun reproduces it; the CSV is <model>_eval-<episodes>-stochastic.csv. With
+--temperature T it samples from the policy's logits divided by T (T < 1: closer to the argmax), and the CSV is
+<model>_eval-<episodes>-stochastic-t<T>.csv.
 
     uv run pokerogue-eval runs/<run>/model.zip --num-envs 16
     uv run pokerogue-eval runs/<run>/checkpoints/*.zip runs/<run>/model.zip --num-envs 16
@@ -35,12 +37,14 @@ BASELINE = Path(__file__).resolve().parents[2] / "notes/2026-10-19-greedy-baseli
 FIELDS = ("seed", "wave", "waves_cleared", "outcome", "reason")
 
 
-def play(model: MaskablePPO, env: VecEnv, episodes: int, sample_seed: int | None = None) -> list[dict]:
+def play(model: MaskablePPO, env: VecEnv, episodes: int, sample_seed: int | None = None,
+         temperature: float = 1.0) -> list[dict]:
     """Plays eval-0 .. eval-(episodes-1) once each and returns their results in seed order.
 
     The model takes its argmax action, or with `sample_seed` samples its actions. Then each run samples from
     its own generator, seeded by (sample_seed, run), so its actions don't depend on how the env's earlier
-    runs went: a run that plays out differently doesn't change the ones after it.
+    runs went: a run that plays out differently doesn't change the ones after it. Sampling draws from
+    softmax(logits / temperature); masked actions keep a logit of -1e8, so they stay out at any temperature.
 
     Env i of N must play eval-i, eval-(i+N), ... (prefix "eval", stride N), so the envs together cover
     each seed once. An env that has played its share goes on stepping with the others; its runs past
@@ -59,7 +63,7 @@ def play(model: MaskablePPO, env: VecEnv, episodes: int, sample_seed: int | None
         else:
             with torch.no_grad():
                 dist = model.policy.get_distribution(model.policy.obs_to_tensor(obs)[0], masks)
-            probs = dist.distribution.probs.cpu()
+            probs = torch.softmax(dist.distribution.logits / temperature, dim=-1).cpu()
             actions = np.array([torch.multinomial(p, 1, generator=g).item() for p, g in zip(probs, gens)])
         obs, _, dones, infos = env.step(actions)
         for i, (done, info) in enumerate(zip(dones, infos)):
@@ -127,12 +131,16 @@ def main() -> None:
                         help="seconds without an answer before a bridge counts as lost (above its 15 s phaseTimeout)")
     parser.add_argument("--stochastic", action="store_true",
                         help="sample the model's actions (seeded) instead of taking the argmax")
+    parser.add_argument("--temperature", type=float, default=1.0,
+                        help="with --stochastic, sample from softmax(logits / T)")
     parser.add_argument("--baseline", type=Path, default=BASELINE, help="the greedy bot's wave per seed")
     parser.add_argument("--out", type=Path,
                         help="per-seed CSV, with one model only (default: <model>_eval-<episodes>.csv beside it)")
     args = parser.parse_args()
     if args.out and len(args.models) > 1:
         parser.error("--out takes one model")
+    if args.temperature <= 0 or (args.temperature != 1 and not args.stochastic):
+        parser.error("--temperature takes a positive T, with --stochastic")
 
     with args.baseline.open() as f:
         baseline = {r["seed"]: int(r["wave"]) for r in csv.DictReader(f)}
@@ -142,9 +150,11 @@ def main() -> None:
     scored = []
     for path, model in models:
         start = time.monotonic()
-        rows = play(model, env, args.episodes, 0 if args.stochastic else None)
+        rows = play(model, env, args.episodes, 0 if args.stochastic else None, args.temperature)
         seconds = time.monotonic() - start
         suffix = "-stochastic" if args.stochastic else ""
+        if args.temperature != 1:
+            suffix += f"-t{args.temperature:g}"
         out = args.out or path.with_name(f"{path.stem}_eval-{args.episodes}{suffix}.csv")
         with out.open("w", newline="") as f:
             writer = csv.DictWriter(f, FIELDS)
