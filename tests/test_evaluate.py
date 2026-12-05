@@ -43,6 +43,21 @@ def test_play_covers_each_seed_once_and_is_deterministic(bridge_port, model_path
     envs.close()
 
 
+def test_play_samples_reproducibly_with_a_seed(bridge_port, model_path):
+    model = MaskablePPO.load(model_path)
+    envs = DummyVecEnv([lambda: PokeRogueEnv(port=bridge_port, stride=2, prefix="eval")] * 2)
+    rows = play(model, envs, 20, sample_seed=0)
+    assert [r["seed"] for r in rows] == [f"eval-{i}" for i in range(20)]
+    assert play(model, envs, 20, sample_seed=0) == rows
+    assert play(model, envs, 20, sample_seed=1) != rows
+    assert play(model, envs, 20) != rows
+    envs.close()
+    # Each run samples from its own stream: one env playing all 20 seeds in turn plays them the same way.
+    one = DummyVecEnv([lambda: PokeRogueEnv(port=bridge_port, stride=1, prefix="eval")])
+    assert play(model, one, 20, sample_seed=0) == rows
+    one.close()
+
+
 def test_play_waits_for_a_slow_env(bridge_port, model_path):
     """An env ahead of the others plays past its share: those runs must not stand in for a missing seed."""
     model = MaskablePPO.load(model_path)
@@ -99,6 +114,12 @@ def test_cli_writes_a_row_per_seed(bridge_port, model_path, tmp_path):
         rows = list(csv.DictReader(f))
     assert [r["seed"] for r in rows] == ["eval-0", "eval-1", "eval-2"]
     assert "greedy: mean wave 4.00 on the same 3 seeds" in out
+    subprocess.run(
+        [sys.executable, "-m", "pokerogue_rl.evaluate", str(model_path), "--num-envs", "1",
+         "--base-port", str(bridge_port), "--episodes", "3", "--baseline", str(baseline), "--stochastic"],
+        check=True, capture_output=True, text=True,
+    )
+    assert model_path.with_name("model_eval-3-stochastic.csv").exists()
 
 
 def test_cli_scores_models_in_order_of_steps(bridge_port, model_path, tmp_path):
