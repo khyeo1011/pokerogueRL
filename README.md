@@ -92,6 +92,8 @@ Its deterministic policy plays `eval-0 .. eval-999` once each (`--episodes` for 
 `wave` is the wave a run ended on, the baseline's unit (`waves_cleared`, which training logs, is one less on
 a defeat). One row per seed goes to `<model>_eval-<episodes>.csv` next to the model. 1,000 seeds take about
 a minute on 16 bridges. The official comparison is `--episodes 10000` (greedy: 25.05).
+`--stochastic` samples the model's actions instead of taking the argmax (seeded, so a rerun reproduces it)
+and writes `<model>_eval-<episodes>-stochastic.csv`.
 
 To see how a run improved, score all its checkpoints in one call:
 

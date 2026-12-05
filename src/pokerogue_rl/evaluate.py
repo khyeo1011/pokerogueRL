@@ -9,6 +9,9 @@ a summary. Bridges must be running (scripts/start_server.sh N). Training never p
 Given several models (a run's checkpoints), it scores each in order of training steps on the same envs,
 then prints one line per model and the first that won a run (issue #28).
 
+With --stochastic the model samples its actions instead of taking the argmax (torch seeded with 0 before
+each model, so a rerun reproduces it), and the CSV is <model>_eval-<episodes>-stochastic.csv.
+
     uv run pokerogue-eval runs/<run>/model.zip --num-envs 16
     uv run pokerogue-eval runs/<run>/checkpoints/*.zip runs/<run>/model.zip --num-envs 16
 """
@@ -21,6 +24,7 @@ from collections import Counter
 from pathlib import Path
 
 import numpy as np
+import torch
 from sb3_contrib import MaskablePPO
 from sb3_contrib.common.maskable.utils import get_action_masks
 from stable_baselines3.common.vec_env import SubprocVecEnv, VecEnv
@@ -31,18 +35,23 @@ BASELINE = Path(__file__).resolve().parents[2] / "notes/2026-10-19-greedy-baseli
 FIELDS = ("seed", "wave", "waves_cleared", "outcome", "reason")
 
 
-def play(model: MaskablePPO, env: VecEnv, episodes: int) -> list[dict]:
+def play(model: MaskablePPO, env: VecEnv, episodes: int, sample_seed: int | None = None) -> list[dict]:
     """Plays eval-0 .. eval-(episodes-1) once each and returns their results in seed order.
+
+    The model takes its argmax action, or with `sample_seed` samples its actions with torch seeded by it.
 
     Env i of N must play eval-i, eval-(i+N), ... (prefix "eval", stride N), so the envs together cover
     each seed once. An env that has played its share goes on stepping with the others; its runs past
     the last seed are dropped.
     """
+    if sample_seed is not None:
+        torch.manual_seed(sample_seed)
     env.seed(0)
     obs = env.reset()
     results = {}
     while len(results) < episodes:
-        actions, _ = model.predict(obs, action_masks=get_action_masks(env), deterministic=True)
+        actions, _ = model.predict(obs, action_masks=get_action_masks(env),
+                                   deterministic=sample_seed is None)
         obs, _, dones, infos = env.step(actions)
         for done, info in zip(dones, infos):
             run = int(info["seed"].removeprefix("eval-"))
@@ -105,6 +114,8 @@ def main() -> None:
     parser.add_argument("--episodes", type=int, default=1000, help="play eval-0 .. eval-(episodes-1)")
     parser.add_argument("--step-timeout", type=float, default=60.0,
                         help="seconds without an answer before a bridge counts as lost (above its 15 s phaseTimeout)")
+    parser.add_argument("--stochastic", action="store_true",
+                        help="sample the model's actions (seeded) instead of taking the argmax")
     parser.add_argument("--baseline", type=Path, default=BASELINE, help="the greedy bot's wave per seed")
     parser.add_argument("--out", type=Path,
                         help="per-seed CSV, with one model only (default: <model>_eval-<episodes>.csv beside it)")
@@ -120,9 +131,10 @@ def main() -> None:
     scored = []
     for path, model in models:
         start = time.monotonic()
-        rows = play(model, env, args.episodes)
+        rows = play(model, env, args.episodes, 0 if args.stochastic else None)
         seconds = time.monotonic() - start
-        out = args.out or path.with_name(f"{path.stem}_eval-{args.episodes}.csv")
+        suffix = "-stochastic" if args.stochastic else ""
+        out = args.out or path.with_name(f"{path.stem}_eval-{args.episodes}{suffix}.csv")
         with out.open("w", newline="") as f:
             writer = csv.DictWriter(f, FIELDS)
             writer.writeheader()
