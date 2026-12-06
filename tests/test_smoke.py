@@ -11,7 +11,7 @@ from gymnasium.utils.env_checker import check_env
 from sb3_contrib import MaskablePPO
 
 from pokerogue_rl.env import PokeRogueEnv
-from pokerogue_rl.network import ObsEmbedding
+from pokerogue_rl.network import MoveAwarePolicy, ObsEmbedding
 
 
 @pytest.fixture(scope="module")
@@ -103,4 +103,16 @@ def test_saved_policy_never_picks_a_masked_action(bridge_port, run_dir):
             obs, _, terminated, truncated, _ = env.step(action)
             if terminated or truncated:
                 obs, _ = env.reset()
+    env.close()
+
+
+def test_move_head_trains_saves_and_loads(bridge_port, tmp_path):
+    run = train(bridge_port, tmp_path, "--timesteps", "64", "--move-head")
+    model = MaskablePPO.load(run / "model.zip")
+    assert isinstance(model.policy, MoveAwarePolicy)
+    assert json.loads((run / "args.json").read_text())["move_head"] is True
+    env = PokeRogueEnv(port=bridge_port)
+    obs, _ = env.reset(seed=0)
+    mask = env.action_masks()
+    assert mask[model.predict(obs, action_masks=mask, deterministic=True)[0]]
     env.close()
