@@ -18,7 +18,7 @@ from stable_baselines3.common.callbacks import BaseCallback, CheckpointCallback
 from stable_baselines3.common.vec_env import SubprocVecEnv, VecMonitor
 
 from pokerogue_rl.env import PokeRogueEnv
-from pokerogue_rl.network import policy_kwargs
+from pokerogue_rl.network import MoveAwarePolicy, policy_kwargs
 
 # Defaults for a new run. Runs are long and the reward is +1 per wave, hence the high gamma.
 HYPERPARAMS = {
@@ -107,6 +107,8 @@ def main() -> None:
     parser.add_argument("--ent-coef", type=float, help=f"({HYPERPARAMS['ent_coef']})")
     parser.add_argument("--target-kl", type=float,
                         help="stop an update's epochs once the approximate KL passes 1.5x this (none)")
+    parser.add_argument("--move-head", action="store_true",
+                        help="score each move slot from the move in it (network.MoveAwareHead); a new run only")
     args = parser.parse_args()
 
     run_dir = args.runs_dir / datetime.now().strftime("%Y%m%d-%H%M%S")
@@ -120,10 +122,10 @@ def main() -> None:
         model = MaskablePPO.load(args.resume, env=env, seed=args.seed, tensorboard_log=str(run_dir), **given)
     else:
         model = MaskablePPO(
-            "MlpPolicy",
+            MoveAwarePolicy if args.move_head else "MlpPolicy",
             env,
             **(HYPERPARAMS | given),
-            policy_kwargs=policy_kwargs(),
+            policy_kwargs=policy_kwargs(args.move_head),
             seed=args.seed,
             tensorboard_log=str(run_dir),
             verbose=1,
