@@ -48,3 +48,21 @@ for k in 500000 1000000 1500000; do for s in "" -stochastic; do
   uv run python notes/2026-12-05-move-head-init/paired.py $O/checkpoints/model_${k}_steps_eval-1000$s.csv \
     $d/checkpoints/model_${k}_steps_eval-1000$s.csv
 done; done
+
+# A second seed of C at 2M (games train-1000000.., disjoint from seed 0's), the same evals, paired with seed 0.
+scripts/train.sh 16 --resume $M/warm-s3-C.zip --timesteps 2000000 --seed 1000000 2>&1 | tee $M/train-C2m-s1.log
+e=$(ls -d runs/2026* | tail -1)
+echo "$e" > $M/C2m-s1.rundir
+CK=($e/checkpoints/model_{500000,1000000,1500000}_steps.zip $e/model.zip)
+uv run pokerogue-eval --num-envs 16 "${CK[@]}" > $e/eval.txt
+uv run pokerogue-eval --num-envs 16 --stochastic "${CK[@]}" > $e/eval-stochastic.txt
+for k in 500000 1000000 1500000; do for s in "" -stochastic; do
+  uv run python notes/2026-12-05-move-head-init/paired.py $d/checkpoints/model_${k}_steps_eval-1000$s.csv \
+    $e/checkpoints/model_${k}_steps_eval-1000$s.csv
+  uv run python notes/2026-12-05-move-head-init/paired.py $O/checkpoints/model_${k}_steps_eval-1000$s.csv \
+    $e/checkpoints/model_${k}_steps_eval-1000$s.csv
+done; done
+for s in "" -stochastic; do
+  uv run python notes/2026-12-05-move-head-init/paired.py $d/model_eval-1000$s.csv $e/model_eval-1000$s.csv
+  uv run python notes/2026-12-05-move-head-init/paired.py $B/warm-s3-2m$s.csv $e/model_eval-1000$s.csv
+done
