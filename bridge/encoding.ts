@@ -19,7 +19,7 @@
 // legal actions; a legal action past a cap (e.g. a 9th reward option) has no slot and is left out.
 
 import { speciesDataRegistry } from "#app/global-species-data-registry";
-import { modifierTypes } from "#data/data-lists";
+import { allMoves, modifierTypes } from "#data/data-lists";
 import { AbilityId } from "#enums/ability-id";
 import { ArenaTagType } from "#enums/arena-tag-type";
 import { BiomeId } from "#enums/biome-id";
@@ -516,8 +516,12 @@ function encodeField(w: Writer, field: FieldObs): void {
   );
 }
 
-/** Move ID, PP left, max PP. */
-const OWN_MOVE_WIDTH = 3;
+/**
+ * Move ID, PP left, max PP, then what the fight menu shows of it: its type (as the user would use it), its
+ * category (physical, special, status), whether it has a fixed power and the power, whether it can miss
+ * and the accuracy. Category, power and accuracy are the move's static data (as in bridge/static-data.ts).
+ */
+const OWN_MOVE_WIDTH = 3 + 1 + 3 + 2 + 2;
 
 export const OWN_WIDTH =
   SPECIES_WIDTH
@@ -571,6 +575,14 @@ function encodeOwnPokemon(w: Writer, p: OwnPokemonObs): void {
     w.id("move", m.moveId);
     w.num(m.maxPp > 0 ? m.pp / m.maxPp : 0);
     w.num(m.maxPp / 64);
+    const data = allMoves[m.moveId];
+    w.id("type", m.type);
+    w.oneHot(data.category, 3);
+    // -1 for no fixed power (status moves, Low Kick...) and for never missing: the menu shows "---".
+    w.flag(data.power >= 0);
+    w.num(Math.max(data.power, 0) / 100);
+    w.flag(data.accuracy >= 0);
+    w.num(Math.max(data.accuracy, 0) / 100);
   });
   w.slots(p.items, MAX_HELD_ITEMS, ITEM_WIDTH, item => encodeItem(w, item));
   encodeField(w, p.field);

@@ -1,6 +1,7 @@
 // Checks the greedy baseline policy (issue #14): its battle choices on built observations, then full real
 // runs played to game over with only observations. Run with scripts/test_bridge.sh.
 
+import { allMoves } from "#data/data-lists";
 import { BattlerIndex } from "#enums/battler-index";
 import { MoveId } from "#enums/move-id";
 import { PokemonType } from "#enums/pokemon-type";
@@ -23,7 +24,7 @@ beforeAll(() => {
 
 /** A party member knowing `moves`, with full PP. */
 const knowing = (moves: MoveId[], over: Partial<OwnPokemonObs> = {}) =>
-  user({ moves: moves.map(moveId => ({ moveId, pp: 10, maxPp: 10 })), ...over });
+  user({ moves: moves.map(moveId => ({ moveId, type: allMoves[moveId].type, pp: 10, maxPp: 10 })), ...over });
 
 /** The observation of `stage` with `party` and `enemies`. */
 function battle(stage: StageObs, party: OwnPokemonObs[], enemies: EnemyPokemonObs[]): Observation {

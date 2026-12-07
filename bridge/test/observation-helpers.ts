@@ -31,6 +31,7 @@ export const ALLOWED_PATHS: ReadonlySet<string> = new Set(
       "friendship",
       "luck",
       "moves[].moveId",
+      "moves[].type",
       "moves[].pp",
       "moves[].maxPp",
       ...item.map(k => `items[].${k}`),
