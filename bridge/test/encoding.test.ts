@@ -6,6 +6,7 @@
 import { AbilityId } from "#enums/ability-id";
 import { ArenaTagType } from "#enums/arena-tag-type";
 import { MoveId } from "#enums/move-id";
+import { PokemonType } from "#enums/pokemon-type";
 import { SpeciesId } from "#enums/species-id";
 import { TrainerType } from "#enums/trainer-type";
 import { GameManager } from "#test/framework/game-manager";
@@ -165,7 +166,7 @@ describe("observation vector", () => {
   const full = () =>
     ({
       ...obs({ enemies: [snorlax()], double: false }),
-      party: [user({ moves: [{ moveId: MoveId.TACKLE, pp: 30, maxPp: 35 }] }), user({ fieldIndex: -1 })],
+      party: [user({ moves: [{ moveId: MoveId.TACKLE, type: PokemonType.NORMAL, pp: 30, maxPp: 35 }] }), user({ fieldIndex: -1 })],
     }) as const;
 
   it("has OBS_DIM finite numbers, the same every time", () => {
@@ -210,7 +211,7 @@ describe("observation vector", () => {
 function packed(stage: Observation["stage"]): Observation {
   const items = (n: number) =>
     range(n).map(() => ({ id: "TM_COMMON", args: [MoveId.TACKLE], count: 1, battlesLeft: null }));
-  const moves = range(MAX_MOVES).map(() => ({ moveId: MoveId.TACKLE, pp: 30, maxPp: 35 }));
+  const moves = range(MAX_MOVES).map(() => ({ moveId: MoveId.TACKLE, type: PokemonType.NORMAL, pp: 30, maxPp: 35 }));
   const enemy = (fieldIndex: number) =>
     snorlax({
       fieldIndex,

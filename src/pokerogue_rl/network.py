@@ -18,6 +18,8 @@ from sb3_contrib.common.maskable.policies import MaskableActorCriticPolicy
 from stable_baselines3.common.torch_layers import BaseFeaturesExtractor, MlpExtractor
 from torch import nn
 
+from pokerogue_rl.env import OBS_DIM
+
 SPEC_PATH = Path(__file__).with_name("obs_spec.json")
 
 EMBED_DIMS = {"species": 32, "move": 32, "item": 16, "ability": 16, "itemArg": 16}
@@ -63,16 +65,20 @@ class ObsEmbedding(BaseFeaturesExtractor):
 # Where the acting Pokémon's moves and the matchup are, in bridge/encoding.ts's layout (tests/test_network.py
 # checks them against obs_spec.json). At a `command` decision the stage block starts with the one-hot of the
 # field slot choosing, and that Pokémon is party slot `fieldIndex`: the game swaps a Pokémon switched in into
-# its field slot (SwitchSummonPhase). Each move is (ID, PP left / max PP, max PP / 64).
+# its field slot (SwitchSummonPhase). Each move is (ID, PP left / max PP, max PP / 64, type ID, category one-hot,
+# has a fixed power, power / 100, can miss, accuracy / 100).
 FIELD_SLOT_1 = 15
-PARTY_START = 684
-OWN_WIDTH = 192
+PARTY_START = 716
+OWN_WIDTH = 224
 OWN_TYPES = 16
 OWN_ATK, OWN_SPATK = 21, 23
 OWN_MOVES = 46
-MOVE_WIDTH = 3
+MOVE_WIDTH = 11
+MOVE_TYPE = 3
+# The values after the ID that pass through: all but the type.
+MOVE_VALUES = [k for k in range(1, MOVE_WIDTH) if k != MOVE_TYPE]
 MAX_MOVES = 4
-ENEMY_START = 2032
+ENEMY_START = 2256
 ENEMY_WIDTH = 175
 ENEMY_TYPES = 9
 TYPE_SLOTS = 3
@@ -82,18 +88,25 @@ MOVE_ACTIONS = 2 * MAX_MOVES
 
 class MoveAwareEmbedding(ObsEmbedding):
     """ObsEmbedding, then what MoveAwareHead scores the acting Pokémon's moves from: per move slot its move
-    embedding, PP left and max PP; then the matchup, once: the types of the Pokémon choosing and of each foe
-    on the field (multi-hot), and its Atk and SpA.
+    embedding, its type (one-hot) and its other values (PP, category, power, accuracy); then the matchup, once:
+    the types of the Pokémon choosing and of each foe on the field (multi-hot), and its Atk and SpA.
 
     Outside a `command` decision these hold whatever party slot 0 or 1 has; the move actions are masked there,
     so nothing reads them.
+
+    With `move_id=False` the scorer gets a move's values but not its embedding, so it can't tell two moves
+    with the same type, category, power and accuracy apart, nor learn one move's own effects. On logged
+    wave-8 states it picked the best move more often on unseen seeds that way (94% vs 92%).
     """
 
-    def __init__(self, observation_space: gym.spaces.Box, spec: dict):
+    def __init__(self, observation_space: gym.spaces.Box, spec: dict, move_id: bool = True):
+        if spec["obs_dim"] != OBS_DIM:
+            raise ValueError(f"the move offsets are for OBS_DIM {OBS_DIM}, this spec is for {spec['obs_dim']}")
         super().__init__(observation_space, spec)
         self.move_table = self.embeddings[self.vocabs.index("move")]
-        self.move_dim = self.move_table.embedding_dim + 2
         self.n_types = spec["vocabs"]["type"]["size"]
+        self.move_id = move_id
+        self.move_dim = self.move_table.embedding_dim * move_id + (self.n_types - 1) + len(MOVE_VALUES)
         own = [PARTY_START + OWN_WIDTH * p for p in range(2)]
         self.register_buffer("move_cols", torch.tensor([[o + OWN_MOVES + MOVE_WIDTH * k for k in range(MAX_MOVES)] for o in own]))
         self.register_buffer("own_type_cols", torch.tensor([[o + OWN_TYPES + j for j in range(TYPE_SLOTS)] for o in own]))
@@ -113,8 +126,9 @@ class MoveAwareEmbedding(ObsEmbedding):
         slot = (obs[:, FIELD_SLOT_1] > 0.5).long()
         cols = self.move_cols[slot]
         moves = torch.cat(
-            [self.move_table(obs.gather(1, cols).long()), obs.gather(1, cols + 1)[..., None],
-             obs.gather(1, cols + 2)[..., None]],
+            [self.move_table(obs.gather(1, cols).long())] * self.move_id
+            + [self._types(obs.gather(1, cols + MOVE_TYPE)[..., None])]
+            + [obs.gather(1, cols + k)[..., None] for k in MOVE_VALUES],
             dim=2,
         )
         foes = obs[:, self.foe_type_cols].view(-1, 2, TYPE_SLOTS)

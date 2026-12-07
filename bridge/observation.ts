@@ -90,6 +90,8 @@ export interface ItemObs {
 /** A move slot as the summary and fight menu show it. */
 export interface MoveObs {
   moveId: number;
+  /** The type the fight menu shows: the move's type after the user's ability, tera and the like. */
+  type: number;
   pp: number;
   maxPp: number;
 }
@@ -554,7 +556,12 @@ function ownPokemon(scene: BattleScene, p: Pokemon): OwnPokemonObs {
     pokerus: p.pokerus,
     friendship: p.friendship,
     luck: p.getLuck(),
-    moves: p.getMoveset().map(m => ({ moveId: m.moveId, pp: m.getMovePp() - m.ppUsed, maxPp: m.getMovePp() })),
+    moves: p.getMoveset().map(m => ({
+      moveId: m.moveId,
+      type: p.getMoveType(m.getMove()),
+      pp: m.getMovePp() - m.ppUsed,
+      maxPp: m.getMovePp(),
+    })),
     items: p.getHeldItems().map(item),
     fieldIndex: onField ? p.getFieldIndex() : -1,
     field: onField ? fieldState(p) : { statStages: [0, 0, 0, 0, 0, 0, 0], tags: [] },

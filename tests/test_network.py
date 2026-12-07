@@ -15,6 +15,8 @@ from pokerogue_rl.network import (
     FIELD_SLOT_1,
     MAX_MOVES,
     MOVE_ACTIONS,
+    MOVE_TYPE,
+    MOVE_VALUES,
     MOVE_WIDTH,
     OWN_ATK,
     OWN_MOVES,
@@ -81,6 +83,7 @@ def test_move_offsets_match_the_spec():
         assert start in vocabs["species"]["slots"]
         assert all(start + OWN_TYPES + j in vocabs["type"]["slots"] for j in range(TYPE_SLOTS))
         assert all(start + OWN_MOVES + MOVE_WIDTH * k in vocabs["move"]["slots"] for k in range(MAX_MOVES))
+        assert all(start + OWN_MOVES + MOVE_WIDTH * k + MOVE_TYPE in vocabs["type"]["slots"] for k in range(MAX_MOVES))
         assert start + OWN_ATK not in ids and start + OWN_SPATK not in ids
     for e in range(2):
         start = ENEMY_START + ENEMY_WIDTH * e
@@ -88,27 +91,36 @@ def test_move_offsets_match_the_spec():
         assert all(start + ENEMY_TYPES + j in vocabs["type"]["slots"] for j in range(TYPE_SLOTS))
 
 
+@pytest.mark.parametrize("move_id", [True, False])
 @pytest.mark.parametrize("field_slot", [0, 1])
-def test_head_features_read_the_pokemon_choosing(field_slot):
-    net = MoveAwareEmbedding(spaces.Box(-np.inf, np.inf, (OBS_DIM,), np.float32), load_spec())
+def test_head_features_read_the_pokemon_choosing(field_slot, move_id):
+    net = MoveAwareEmbedding(spaces.Box(-np.inf, np.inf, (OBS_DIM,), np.float32), load_spec(), move_id=move_id)
     obs = torch.zeros(1, OBS_DIM)
     moves = {0: [11, 22, 0, 0], 1: [33, 44, 55, 0]}
+    move_types = {0: [2, 4, 0, 0], 1: [6, 8, 10, 0]}  # id + 1
     types = {0: [3, 0, 0], 1: [5, 7, 0]}  # id + 1
+    values = torch.arange(1, len(MOVE_VALUES) + 1) / 10
     for p, slots in moves.items():
         start = PARTY_START + OWN_WIDTH * p
         for k, move in enumerate(slots):
             col = start + OWN_MOVES + MOVE_WIDTH * k
-            obs[0, col], obs[0, col + 1], obs[0, col + 2] = move, 0.5 if move else 0, 0.25 if move else 0
+            obs[0, col], obs[0, col + MOVE_TYPE] = move, move_types[p][k]
+            if move:
+                obs[0, [col + v for v in MOVE_VALUES]] = values + p
         obs[0, start + OWN_TYPES : start + OWN_TYPES + TYPE_SLOTS] = torch.tensor(types[p])
         obs[0, start + OWN_ATK], obs[0, start + OWN_SPATK] = 0.1 + p, 0.2 + p
     obs[0, ENEMY_START + ENEMY_TYPES] = 10
     obs[0, FIELD_SLOT_1] = field_slot
     features = net(obs)[0]
     block = features[-net.head_features : -net.context_dim].view(MAX_MOVES, net.move_dim)
-    assert torch.equal(block[:, :-2], net.move_table(torch.tensor(moves[field_slot])))
-    assert block[:, -2:].tolist() == [[0.5, 0.25] if m else [0, 0] for m in moves[field_slot]]
-    context = features[-net.context_dim :]
     n = net.n_types - 1
+    embedded = net.move_table.embedding_dim if move_id else 0
+    assert torch.equal(block[:, :embedded], net.move_table(torch.tensor(moves[field_slot]))[:, :embedded])
+    one_hot = block[:, embedded : embedded + n]
+    assert [row.nonzero().flatten().tolist() for row in one_hot] == [[t - 1] if t else [] for t in move_types[field_slot]]
+    expected = torch.stack([values + field_slot if m else torch.zeros_like(values) for m in moves[field_slot]])
+    assert torch.equal(block[:, embedded + n :], expected)
+    context = features[-net.context_dim :]
     own, foe0, foe1, stats = context[:n], context[n : 2 * n], context[2 * n : 3 * n], context[3 * n :]
     assert own.nonzero().flatten().tolist() == [t - 1 for t in types[field_slot] if t]
     assert foe0.nonzero().flatten().tolist() == [9] and not foe1.any()
