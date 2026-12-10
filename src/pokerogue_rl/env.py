@@ -27,7 +27,7 @@ import numpy as np
 from gymnasium import spaces
 
 # Must match OBS_DIM and N_ACTIONS in bridge/server.ts and bridge/encoding.ts.
-OBS_DIM = 2606
+OBS_DIM = 2670
 N_ACTIONS = 272
 
 log = logging.getLogger(__name__)

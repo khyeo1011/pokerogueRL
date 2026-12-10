@@ -575,21 +575,30 @@ function encodeOwnPokemon(w: Writer, p: OwnPokemonObs): void {
     w.id("move", m.moveId);
     w.num(m.maxPp > 0 ? m.pp / m.maxPp : 0);
     w.num(m.maxPp / 64);
-    const data = allMoves[m.moveId];
-    w.id("type", m.type);
-    w.oneHot(data.category, 3);
-    // -1 for no fixed power (status moves, Low Kick...) and for never missing: the menu shows "---".
-    w.flag(data.power >= 0);
-    w.num(Math.max(data.power, 0) / 100);
-    w.flag(data.accuracy >= 0);
-    w.num(Math.max(data.accuracy, 0) / 100);
+    encodeMoveData(w, m.moveId, m.type);
   });
   w.slots(p.items, MAX_HELD_ITEMS, ITEM_WIDTH, item => encodeItem(w, item));
   encodeField(w, p.field);
 }
 
-/** Known, move ID, PP used. A padded slot (all 0) is a move not seen yet. */
-const ENEMY_MOVE_WIDTH = 3;
+/** A move's type ID, category one-hot, has-a-fixed-power flag and power, can-miss flag and accuracy: 8 values. */
+function encodeMoveData(w: Writer, moveId: number, type: number): void {
+  const data = allMoves[moveId];
+  w.id("type", type);
+  w.oneHot(data.category, 3);
+  // -1 for no fixed power (status moves, Low Kick...) and for never missing: the menu shows "---".
+  w.flag(data.power >= 0);
+  w.num(Math.max(data.power, 0) / 100);
+  w.flag(data.accuracy >= 0);
+  w.num(Math.max(data.accuracy, 0) / 100);
+}
+
+/**
+ * Known, move ID, PP used, then the move's static data as for our own moves: its type (the move's own: how
+ * the enemy's ability would change it isn't shown), category, has a fixed power and the power, can miss and
+ * the accuracy. A padded slot (all 0) is a move not seen yet.
+ */
+const ENEMY_MOVE_WIDTH = 3 + 1 + 3 + 2 + 2;
 
 export const ENEMY_WIDTH =
   SPECIES_WIDTH
@@ -624,6 +633,7 @@ function encodeEnemy(w: Writer, e: EnemyPokemonObs): void {
     w.flag(true);
     w.id("move", m.moveId);
     w.num(m.ppUsed / 32);
+    encodeMoveData(w, m.moveId, allMoves[m.moveId].type);
   });
   // Known flag first: an unrevealed ability is (0, 0), AbilityId.NONE revealed would be (1, 1).
   w.flag(e.revealedAbilityId !== null);

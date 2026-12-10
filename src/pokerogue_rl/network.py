@@ -79,7 +79,7 @@ MOVE_TYPE = 3
 MOVE_VALUES = [k for k in range(1, MOVE_WIDTH) if k != MOVE_TYPE]
 MAX_MOVES = 4
 ENEMY_START = 2256
-ENEMY_WIDTH = 175
+ENEMY_WIDTH = 207
 ENEMY_TYPES = 9
 TYPE_SLOTS = 3
 # Actions 0-3 use move slot 0-3, 4-7 the same with tera (ACTION_BLOCKS in bridge/encoding.ts).
