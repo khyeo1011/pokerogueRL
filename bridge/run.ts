@@ -9,6 +9,10 @@
 //   - IVs of 31, Hardy natures, no shinies, no enemy starting items: applied by
 //     classicMode.runToSummon(). startClassicRun() boots without it.
 //   - Seed "test" on every run: set by generateStarters(). startClassicRun() sets the run's seed.
+//   - Every Poké Ball catches: the mock tweens' addCounter() calls only onComplete, and a ball's shake
+//     checks, the rolls that can fail, run in its counter's onRepeat (AttemptCapturePhase, and a mystery
+//     encounter's catch in encounter-pokemon-utils.ts). restoreRealGame() makes the mock play the
+//     repeats of those two counters, the only ones with a repeatDelay.
 //   - Destroyed game objects stay in their containers. The scene's containers (the field, the field UI)
 //     are mocks whose add() doesn't listen for the child's destroy event, as Phaser's Container does. So a
 //     destroyed Pokémon stays on the field with no sprites: isOnField() is still true, and an animation
@@ -118,6 +122,8 @@ const DESTROYED_RESET = Symbol("skipsDestroyedReset");
 const OFF_FIELD_ANIM = Symbol("skipsOffFieldDamageAnim");
 /** Marks PlayerPokemon.prototype as patched by countHeldAsideParty(), once per process too. */
 const HELD_ASIDE = Symbol("countsHeldAsideParty");
+/** Marks a GameManager's mock tweens as patched by playShakeChecks(): each GameManager has its own. */
+const SHAKE_CHECKS = Symbol("playsShakeChecks");
 
 /** The GameData of the last run, emptied once the next run has its own. */
 let lastGameData: GameData | null = null;
@@ -178,6 +184,53 @@ export function restoreRealGame(): void {
   if (!(HELD_ASIDE in PlayerPokemon.prototype)) {
     countHeldAsideParty();
   }
+  if (!(SHAKE_CHECKS in globalScene.tweens)) {
+    playShakeChecks();
+  }
+}
+
+/** The parts of a counter tween's config that playShakeChecks() reads. */
+interface CounterConfig {
+  repeat?: number;
+  repeatDelay?: number;
+  onRepeat?: () => void;
+  onComplete?: () => void;
+}
+
+/**
+ * Make the mock tweens play a Poké Ball's shake counter as Phaser would: `repeat` calls of onRepeat, then
+ * onComplete, unless one of them called stop(). Only counters with a repeatDelay (the two shake counters)
+ * change; the rest keep the mock's onComplete alone, which skips e.g. every battle animation's frames. The
+ * calls start in a microtask: onRepeat stops the counter that addCounter() returns, which the caller
+ * hasn't assigned yet. The checks roll the battle's seeded RNG, so a run still replays from its seed.
+ */
+function playShakeChecks(): void {
+  const tweens = globalScene.tweens as unknown as {
+    addCounter: (config: CounterConfig) => unknown;
+    [SHAKE_CHECKS]?: true;
+  };
+  const { addCounter } = tweens;
+  tweens.addCounter = config => {
+    const { repeat, repeatDelay, onRepeat, onComplete } = config;
+    if (repeatDelay === undefined || repeat === undefined || repeat < 0 || onRepeat == null) {
+      return addCounter(config);
+    }
+    let stopped = false;
+    queueMicrotask(() => {
+      for (let i = 0; i < repeat && !stopped; i++) {
+        onRepeat();
+      }
+      if (!stopped) {
+        onComplete?.();
+      }
+    });
+    return {
+      stop: () => {
+        stopped = true;
+      },
+    };
+  };
+  tweens[SHAKE_CHECKS] = true;
 }
 
 /** Make MockContainer remove a (real Phaser or MockSprite) child when the child is destroyed, like Container.addHandler. */
