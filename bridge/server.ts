@@ -12,7 +12,7 @@
 // The game needs pokerogue's test harness, so the server runs inside vitest: bridge/serve/server.serve.ts
 // is its entry point, launched by scripts/start_server.sh.
 
-import { createServer, type Server } from "node:net";
+import { createServer, type Server, type Socket } from "node:net";
 import type { Session, StepResult } from "./session";
 
 // Must match OBS_DIM / N_ACTIONS in bridge/encoding.ts (bridge/test/encoding.test.ts checks) and
@@ -50,7 +50,9 @@ function checked<T extends { obs: number[]; mask: boolean[] }>(result: T): T {
 }
 
 /**
- * Serve `session` on 127.0.0.1:`port` (0: any free port), one request at a time.
+ * Serve `session` on 127.0.0.1:`port` (0: any free port), one request at a time, to one client at a time.
+ * A second client is answered an error and closed: its requests would interleave with the first's on the one
+ * session, and a step of one would land on a run the other ended ("step called with no run in progress").
  *
  * A client that disconnects before its answer (the env gave up on a step that hung) leaves the session
  * busy in a state no one will answer for, and a new client would interleave with it. The server then
@@ -63,7 +65,13 @@ function checked<T extends { obs: number[]; mask: boolean[] }>(result: T): T {
 export function serve(port: number, session: Session, maxRuns = Number.POSITIVE_INFINITY): Server {
   let runs = 0;
   let stopped = false;
+  let client: Socket | null = null;
   const server = createServer(socket => {
+    if (client != null) {
+      socket.end(`${JSON.stringify({ error: "another client is connected to this bridge" })}\n`);
+      return;
+    }
+    client = socket;
     let buffer = "";
     // Requests run one after another, even if the client sends the next before the answer.
     let queue = Promise.resolve();
@@ -71,6 +79,7 @@ export function serve(port: number, session: Session, maxRuns = Number.POSITIVE_
 
     socket.setEncoding("utf8");
     socket.on("close", () => {
+      client = null;
       if (pending > 0 && !stopped) {
         server.emit("error", new Error("Client disconnected while a request was running"));
       }
