@@ -61,6 +61,28 @@ describe("startClassicRun", () => {
     const pokemon = pokemonOf(game);
     expect(pokemon.flatMap(p => p.ivs).some(iv => iv !== 31)).toBe(true);
     expect(pokemon.some(p => p.nature !== Nature.HARDY)).toBe(true);
+
+    // The mock's addCounter() calls only onComplete, so every Poké Ball caught. A shake counter (one with a
+    // repeatDelay) plays its repeats now, after addCounter() returns, and a failed check stops it.
+    type Counter = { repeat: number; repeatDelay?: number; onRepeat: () => void; onComplete: () => void };
+    const tweens = scene.tweens as unknown as { addCounter: (config: Counter) => { stop: () => void } };
+    const caught = { repeat: 4, repeatDelay: 500, onRepeat: vi.fn(), onComplete: vi.fn() };
+    tweens.addCounter(caught);
+    expect(caught.onRepeat).not.toHaveBeenCalled();
+    await Promise.resolve();
+    expect(caught.onRepeat).toHaveBeenCalledTimes(4);
+    expect(caught.onComplete).toHaveBeenCalledOnce();
+    const failed = { repeat: 4, repeatDelay: 500, onRepeat: vi.fn(() => counter.stop()), onComplete: vi.fn() };
+    const counter = tweens.addCounter(failed);
+    await Promise.resolve();
+    expect(failed.onRepeat).toHaveBeenCalledOnce();
+    expect(failed.onComplete).not.toHaveBeenCalled();
+    // Any other counter (a battle animation's frames...) keeps the mock: onComplete only.
+    const other = { repeat: 8, onRepeat: vi.fn(), onComplete: vi.fn() };
+    tweens.addCounter(other);
+    await Promise.resolve();
+    expect(other.onRepeat).not.toHaveBeenCalled();
+    expect(other.onComplete).toHaveBeenCalledOnce();
   });
 
   // The interceptor polls every 50 ms for a phase to end, which made a boot take ~107 ms instead of ~5.

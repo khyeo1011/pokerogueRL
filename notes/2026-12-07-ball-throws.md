@@ -32,10 +32,12 @@ repeats and then `onComplete` in a microtask, unless `stop()` was called. Other 
 microtask is needed: `onRepeat` calls `shakeCounter.stop()`, and `shakeCounter` is only assigned once
 `addCounter` returns. The bridge tests (392) pass.
 
-**Open on the fix:** one `balls.py` pass on freshly started fix bridges failed once. A bridge answered
-"step called with no run in progress", which means a step arrived after its run had ended. Two more passes
-of all 1000 seeds, also on fresh bridges, ran clean, so it is a rare race (~1 in 3,000 runs). Not found yet.
-Training would crash on it, so it needs finding before the fix is merged.
+One `balls.py` pass on the fix's bridges failed: a bridge answered "step called with no run in progress".
+It was not the fix. Two scripts (`runs/phase3.sh` and its corrected copy `phase3b.sh`) were running at
+once. The first's bridges never started (a relative log path after a `cd`), its ports-listening check saw
+the second's, and two `balls.py` processes played on the same 16 bridges. A bridge's clients share its one
+session, so a step of one landed on a run the other had ended; both failed within 2 s. The passes with
+one client ran clean. A bridge now refuses a second client (`fix/one-client-per-bridge`).
 
 ## Where they throw (every throw catching)
 
@@ -84,7 +86,7 @@ the same 1000 seeds is −1.70 ± 0.56 waves. On 73% of seeds the final wave is 
   greedy. The catch-rule note's "+1.0 wave from throwing when the party is already full" is this bug: a ball
   that always catches is a free win of the wave. Comparisons between models stay fair, because all were evaluated on the same
   game, but absolute waves are inflated by ~1–2 for policies that throw.
-- Next, once the race is found: retrain on the fixed game. A policy that learns real catch odds should throw
+- Next: retrain on the fixed game. A policy that learns real catch odds should throw
   less, later and at weakened targets, or not at all, as greedy does.
 
 Scripts: `2026-12-07-ball-throws/balls.py` (needs 16 bridges), `analyze.py`, `run.sh` (the record).
