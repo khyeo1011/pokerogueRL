@@ -212,6 +212,52 @@ describe("server", () => {
     }
   });
 
+  it("refuses a second client while one is connected", async () => {
+    // Two clients on one session interleave their runs: a step of one lands on a run the other ended.
+    const result = { obs: new Array(OBS_DIM).fill(0), mask: new Array(N_ACTIONS).fill(false), info: { wave: 1 } };
+    const server = serve(0, { reset: async () => result } as unknown as Session);
+    await new Promise(resolve => server.once("listening", resolve));
+    const port = (server.address() as AddressInfo).port;
+    const open = async () => {
+      const socket = connect(port, "127.0.0.1");
+      await new Promise(resolve => socket.once("connect", resolve));
+      socket.setEncoding("utf8");
+      const lines: string[] = [];
+      let buffer = "";
+      socket.on("data", chunk => {
+        buffer += chunk;
+        lines.push(...buffer.split("\n").slice(0, -1));
+        buffer = buffer.slice(buffer.lastIndexOf("\n") + 1);
+      });
+      const closed = new Promise(resolve => socket.once("close", resolve));
+      const answer = async (request: object) => {
+        const n = lines.length;
+        socket.write(`${JSON.stringify(request)}\n`);
+        await vi.waitFor(() => expect(lines.length).toBeGreaterThan(n));
+        return JSON.parse(lines[n]);
+      };
+      return { socket, lines, closed, answer };
+    };
+
+    try {
+      const first = await open();
+      expect(await first.answer({ cmd: "reset", seed: "a" })).toMatchObject({ info: { wave: 1 } });
+      const second = await open();
+      await second.closed;
+      expect(second.lines.map(line => JSON.parse(line))).toEqual([{ error: expect.stringMatching(/another client/) }]);
+      // The first client is still served.
+      expect(await first.answer({ cmd: "reset", seed: "b" })).toMatchObject({ info: { wave: 1 } });
+      // Once it leaves, the next client (the env reconnecting) is served.
+      first.socket.destroy();
+      await first.closed;
+      const third = await open();
+      expect(await third.answer({ cmd: "reset", seed: "c" })).toMatchObject({ info: { wave: 1 } });
+      third.socket.destroy();
+    } finally {
+      server.close();
+    }
+  });
+
   it("stops after maxRuns runs, answering nothing more", async () => {
     // Every step ends the run.
     let resets = 0;
